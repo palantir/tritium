@@ -107,15 +107,12 @@ abstract class SampleCollector<S> implements BiConsumer<Double, S> {
      * evicted. See {@link NegligibleSamples#evictionThreshold}.
      */
     final double evictionThreshold(double evicted) {
-        if (minWeight >= maxWeight * NegligibleSamples.RELATIVE_WEIGHT_THRESHOLD) {
-            // Common for busy reservoirs, which replace old samples before they become negligible.
-            return 0;
-        }
-        return NegligibleSamples.evictionThreshold(weights, size, maxWeight, totalWeight, evicted);
+        return NegligibleSamples.evictionThreshold(weights, size, minWeight, maxWeight, totalWeight, evicted);
     }
 
-    /** Drops samples weighing less than {@code threshold}, keeping the rest in order. */
-    final void retainAtLeast(double threshold) {
+    /** Drops samples weighing less than {@code threshold}, keeping the rest in order, and returns the removed weight. */
+    final double retainAtLeast(double threshold) {
+        double removedWeight = 0;
         int kept = 0;
         long min = Long.MAX_VALUE;
         long max = Long.MIN_VALUE;
@@ -129,11 +126,14 @@ abstract class SampleCollector<S> implements BiConsumer<Double, S> {
                 min = Math.min(min, values[kept]);
                 max = Math.max(max, values[kept]);
                 kept++;
+            } else {
+                removedWeight += weights[i];
             }
         }
         size = kept;
         minValue = min;
         maxValue = max;
+        return removedWeight;
     }
 
     /** Builds the snapshot. The collector can't be used afterwards: its arrays become the snapshot's. */

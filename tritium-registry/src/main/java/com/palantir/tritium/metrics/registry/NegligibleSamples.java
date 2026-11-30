@@ -17,10 +17,6 @@
 package com.palantir.tritium.metrics.registry;
 
 import java.util.Arrays;
-import java.util.concurrent.ConcurrentSkipListMap;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.BiConsumer;
-import java.util.function.ToDoubleFunction;
 
 /**
  * Removes samples from an exponentially decaying reservoir whose weight is negligible next to its newest sample.
@@ -33,12 +29,12 @@ import java.util.function.ToDoubleFunction;
  * the default alpha) are candidates. Removing weight moves every quantile's rank by at most the removed share of the
  * total weight, but a rank error can still change a value: a reservoir full of old slow samples followed by one fast
  * one would lose its whole p99.9 tail, and its mean, if all of them went. So candidates are removed only while
- * everything a reservoir has evicted stays within {@link #EVICTED_WEIGHT_BUDGET} of the weight it would otherwise
- * hold, lightest (oldest) first. That bounds every quantile's rank error at 0.001%, far inside p99.9's 0.1% tail, and
- * the mean's error at 0.001% of the value range. Under steady traffic the samples past the threshold only carry about
- * {@code RELATIVE_WEIGHT_THRESHOLD} of the weight, so the budget rarely binds; it does after a burst followed by a
- * trickle, keeping the burst until newer samples outweigh it. Concurrent snapshots each check the budget before the
- * others' evictions land, so k racing snapshots can exceed it up to k times; a metric reporter snapshots from one thread.
+ * the total evicted weight stays within {@link #EVICTED_WEIGHT_BUDGET} of the weight before eviction, lightest
+ * (oldest) first. For a fixed set of samples, deleting this much weight bounds the quantile rank change at 0.001%
+ * and the mean change at 0.001% of the value range. Once a full reservoir frees a slot, later admission decisions
+ * can differ from a reservoir without eviction. Under steady traffic the samples past the threshold only carry
+ * about {@code RELATIVE_WEIGHT_THRESHOLD} of the weight. After a burst followed by a trickle the budget can keep
+ * the burst until newer samples outweigh it.
  *
  * <p>Comparing against the newest sample rather than the clock means an idle reservoir keeps its last samples, and so
  * keeps reporting the same quantiles.
@@ -57,19 +53,29 @@ final class NegligibleSamples {
      * {@code maxWeight}, and only as many of the lightest as keep everything evicted, {@code evicted} so far plus these,
      * within {@link #EVICTED_WEIGHT_BUDGET} of the weight the reservoir would hold without eviction.
      */
-    static double evictionThreshold(double[] weights, int size, double maxWeight, double totalWeight, double evicted) {
+    static double evictionThreshold(
+            double[] weights, int size, double minWeight, double maxWeight, double totalWeight, double evicted) {
         double threshold = maxWeight * RELATIVE_WEIGHT_THRESHOLD;
+        double budget = EVICTED_WEIGHT_BUDGET * (totalWeight + evicted) - evicted;
+        if (minWeight >= threshold || budget <= 0 || minWeight > budget) {
+            return 0;
+        }
         int candidates = 0;
         double candidateWeight = 0;
+        double lightestGroupWeight = 0;
         for (int i = 0; i < size; i++) {
-            if (weights[i] < threshold) {
+            double weight = weights[i];
+            if (weight < threshold) {
                 candidates++;
-                candidateWeight += weights[i];
+                candidateWeight += weight;
+                if (weight == minWeight) {
+                    lightestGroupWeight += weight;
+                    if (lightestGroupWeight > budget) {
+                        // A strict weight cutoff must keep or remove the entire group.
+                        return 0;
+                    }
+                }
             }
-        }
-        double budget = EVICTED_WEIGHT_BUDGET * (totalWeight + evicted) - evicted;
-        if (candidates == 0 || budget <= 0) {
-            return 0;
         }
         if (candidateWeight <= budget) {
             return threshold;
@@ -96,80 +102,5 @@ final class NegligibleSamples {
             removed += lightest[i];
         }
         return threshold;
-    }
-
-    /**
-     * Removes samples weighing less than {@code threshold} from {@code values}. Each removal is announced to
-     * {@code removals} before it happens, so a reservoir's count and evicted weight never lag its map: an update that
-     * finds the reservoir full can't be looking at slots eviction already emptied, and a rescale, which copies the map
-     * before the evicted weight, can't copy a sample's absence without its weight. Entries are removed only if they
-     * still map to the sample that was examined; a removal that loses that race is undone.
-     */
-    static <S> void evictBelow(
-            ConcurrentSkipListMap<Double, S> values, ToDoubleFunction<S> weight, double threshold, Removals removals) {
-        // forEach walks the nodes directly, where entrySet() would allocate an entry per sample.
-        values.forEach(new Evictor<>(values, weight, threshold, removals));
-    }
-
-    /** What a reservoir state does around each removal, see {@link #evictBelow}. */
-    interface Removals {
-        /** A sample of this weight is about to be removed: free its slot and count its weight as evicted. */
-        void removing(double weight);
-
-        /** The sample announced to {@link #removing} was already gone: undo it. */
-        void notRemoved(double weight);
-    }
-
-    /** The weight a reservoir state has evicted so far, in that state's units: rescaled along with its samples. */
-    static final class EvictedWeight {
-        private final AtomicLong bits;
-
-        EvictedWeight(double initial) {
-            this.bits = new AtomicLong(Double.doubleToRawLongBits(initial));
-        }
-
-        double get() {
-            return Double.longBitsToDouble(bits.get());
-        }
-
-        void add(double weight) {
-            bits.accumulateAndGet(
-                    Double.doubleToRawLongBits(weight),
-                    (current, added) -> Double.doubleToRawLongBits(
-                            Double.longBitsToDouble(current) + Double.longBitsToDouble(added)));
-        }
-
-        EvictedWeight scaled(double scalingFactor) {
-            return new EvictedWeight(get() * scalingFactor);
-        }
-    }
-
-    private static final class Evictor<S> implements BiConsumer<Double, S> {
-        private final ConcurrentSkipListMap<Double, S> values;
-        private final ToDoubleFunction<S> weight;
-        private final double threshold;
-        private final Removals removals;
-
-        Evictor(
-                ConcurrentSkipListMap<Double, S> values,
-                ToDoubleFunction<S> weight,
-                double threshold,
-                Removals removals) {
-            this.values = values;
-            this.weight = weight;
-            this.threshold = threshold;
-            this.removals = removals;
-        }
-
-        @Override
-        public void accept(Double priority, S sample) {
-            double sampleWeight = weight.applyAsDouble(sample);
-            if (sampleWeight < threshold) {
-                removals.removing(sampleWeight);
-                if (!values.remove(priority, sample)) {
-                    removals.notRemoved(sampleWeight);
-                }
-            }
-        }
     }
 }
