@@ -26,7 +26,6 @@ import com.palantir.logsafe.exceptions.SafeIllegalArgumentException;
 import java.time.Duration;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 import java.util.function.BiConsumer;
 
@@ -36,8 +35,9 @@ import java.util.function.BiConsumer;
  * ExponentiallyDecayingReservoir.java</a>, however it provides looser guarantees while completely avoiding locks.
  *
  * Unlike upstream, {@link #getSnapshot()} builds its snapshot with {@link SampleCollector}, which gives the same
- * result as {@link com.codahale.metrics.WeightedSnapshot} without its intermediate copies and object sort, and also
- * removes samples whose weight is negligible next to the newest sample, see {@link NegligibleSamples}.
+ * result as {@link com.codahale.metrics.WeightedSnapshot} for the retained samples without its intermediate copies
+ * and object sort. Snapshots filter samples whose weight is negligible next to the newest sample and free their
+ * slots when the map stays unchanged during selection. See {@link NegligibleSamples}.
  *
  * Looser guarantees:
  * <ul>
@@ -62,70 +62,30 @@ public final class LockFreeExponentiallyDecayingReservoir implements Reservoir {
     private static final AtomicReferenceFieldUpdater<LockFreeExponentiallyDecayingReservoir, State> stateUpdater =
             AtomicReferenceFieldUpdater.newUpdater(LockFreeExponentiallyDecayingReservoir.class, State.class, "state");
 
-    private final int size;
     private final long rescaleThresholdNanos;
     private final Clock clock;
 
     private volatile State state;
 
-    private static final class State implements NegligibleSamples.Removals {
-
-        private static final AtomicIntegerFieldUpdater<State> countUpdater =
-                AtomicIntegerFieldUpdater.newUpdater(State.class, "count");
-
+    private static final class State {
         private final double alphaNanos;
         private final int size;
         private final long startTick;
-        // Count is updated after samples are successfully added to the map.
-        private final ConcurrentSkipListMap<Double, WeightedSample> values;
+        private final DecayingReservoirSamples<WeightedSample> samples;
 
-        // what this state has evicted, in its weight units, bounding how much more it may evict
-        private final NegligibleSamples.EvictedWeight evicted;
-
-        private volatile int count;
-
-        State(
-                double alphaNanos,
-                int size,
-                long startTick,
-                int count,
-                ConcurrentSkipListMap<Double, WeightedSample> values,
-                NegligibleSamples.EvictedWeight evicted) {
+        State(double alphaNanos, int size, long startTick, DecayingReservoirSamples<WeightedSample> samples) {
             this.alphaNanos = alphaNanos;
             this.size = size;
             this.startTick = startTick;
-            this.values = values;
-            this.count = count;
-            this.evicted = evicted;
+            this.samples = samples;
         }
 
         private void update(long value, long timestampNanos) {
             double itemWeight = weight(timestampNanos - startTick);
             double priority = itemWeight / ThreadLocalRandom.current().nextDouble();
-            boolean mapIsFull = count >= size;
-            if (!mapIsFull || values.firstKey() < priority) {
-                addSample(priority, value, itemWeight, mapIsFull);
-            } else if (count < size) {
-                // eviction freed a slot after this update found the map full
-                addSample(priority, value, itemWeight, false);
+            if (samples.shouldAdd(priority)) {
+                samples.add(priority, new WeightedSample(value, itemWeight));
             }
-        }
-
-        private void addSample(double priority, long value, double itemWeight, boolean bypassIncrement) {
-            if (values.putIfAbsent(priority, new WeightedSample(value, itemWeight)) == null
-                    && (bypassIncrement ? !claimFreedSlot() : countUpdater.incrementAndGet(this) > size)) {
-                values.pollFirstEntry();
-            }
-        }
-
-        /** Takes a slot eviction freed after this update found the map full, if there is one. */
-        private boolean claimFreedSlot() {
-            for (int current = count; current < size; current = count) {
-                if (countUpdater.compareAndSet(this, current, current + 1)) {
-                    return true;
-                }
-            }
-            return false;
         }
 
         /* "A common feature of the above techniques—indeed, the key technique that
@@ -153,7 +113,7 @@ public final class LockFreeExponentiallyDecayingReservoir implements Reservoir {
             ConcurrentSkipListMap<Double, WeightedSample> newValues = new ConcurrentSkipListMap<>();
             if (Double.compare(scalingFactor, 0) != 0) {
                 RescalingConsumer consumer = new RescalingConsumer(scalingFactor, newValues);
-                values.forEach(consumer);
+                samples.forEach(consumer);
                 // make sure the counter is in sync with the number of stored samples.
                 newCount = consumer.count;
             }
@@ -163,32 +123,12 @@ public final class LockFreeExponentiallyDecayingReservoir implements Reservoir {
                 Preconditions.checkNotNull(newValues.pollFirstEntry(), "Expected an entry");
                 newCount--;
             }
-            return new State(alphaNanos, size, newTick, newCount, newValues, evicted.scaled(scalingFactor));
-        }
-
-        private void evictBelow(double threshold) {
-            // Racing updates can leave count above size while the map holds size samples, so clamp first.
-            int current;
-            do {
-                current = count;
-            } while (current > size && !countUpdater.compareAndSet(this, current, size));
-            NegligibleSamples.evictBelow(values, State::weight, threshold, this);
-        }
-
-        @Override
-        public void removing(double weight) {
-            evicted.add(weight);
-            countUpdater.decrementAndGet(this);
-        }
-
-        @Override
-        public void notRemoved(double weight) {
-            evicted.add(-weight);
-            countUpdater.incrementAndGet(this);
-        }
-
-        private static double weight(WeightedSample sample) {
-            return sample.weight;
+            // Read the budget after copying the map, including any eviction whose removals the copy saw.
+            return new State(
+                    alphaNanos,
+                    size,
+                    newTick,
+                    new DecayingReservoirSamples<>(size, newValues, newCount, samples.evictedWeight() * scalingFactor));
         }
 
         private double weight(long durationNanos) {
@@ -238,21 +178,14 @@ public final class LockFreeExponentiallyDecayingReservoir implements Reservoir {
     private LockFreeExponentiallyDecayingReservoir(int size, double alpha, Duration rescaleThreshold, Clock clock) {
         // Scale alpha to nanoseconds
         double alphaNanos = alpha * SECONDS_PER_NANO;
-        this.size = size;
         this.clock = clock;
         this.rescaleThresholdNanos = rescaleThreshold.toNanos();
-        this.state = new State(
-                alphaNanos,
-                size,
-                clock.getTick(),
-                0,
-                new ConcurrentSkipListMap<>(),
-                new NegligibleSamples.EvictedWeight(0));
+        this.state = new State(alphaNanos, size, clock.getTick(), new DecayingReservoirSamples<>(size));
     }
 
     @Override
     public int size() {
-        return Math.min(size, state.count);
+        return state.samples.size();
     }
 
     @Override
@@ -286,15 +219,8 @@ public final class LockFreeExponentiallyDecayingReservoir implements Reservoir {
     @Override
     public Snapshot getSnapshot() {
         State stateSnapshot = rescaleIfNeeded(clock.getTick());
-        // A fill race can leave count a few above the samples until the next rescale. That only leaves the snapshot
-        // spare capacity; clamping to size would make the collector grow whenever an insert is in flight.
-        Collector collector = new Collector(stateSnapshot.count);
-        stateSnapshot.values.forEach(collector);
-        double negligible = collector.evictionThreshold(stateSnapshot.evicted.get());
-        if (negligible > 0) {
-            stateSnapshot.evictBelow(negligible);
-            collector.retainAtLeast(negligible);
-        }
+        Collector collector = new Collector(stateSnapshot.samples.size());
+        stateSnapshot.samples.collect(collector);
         return collector.snapshot();
     }
 
