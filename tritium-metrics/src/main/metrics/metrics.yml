@@ -51,8 +51,8 @@ namespaces:
     metrics:
       handshake:
         type: meter
-        tags: [context, cipher, protocol]
-        docs: Measures the rate of TLS handshake by SSLContext, cipher suite, and TLS protocol. A high rate of handshake suggests that clients are not properly reusing connections, which results in additional CPU overhead and round trips.
+        tags: [context, cipher, protocol, keyExchange]
+        docs: Measures the rate of TLS handshake by SSLContext, cipher suite, TLS protocol, and key exchange. A high rate of handshake suggests that clients are not properly reusing connections, which results in additional CPU overhead and round trips.
   executor:
     docs: Executor metrics.
     metrics:

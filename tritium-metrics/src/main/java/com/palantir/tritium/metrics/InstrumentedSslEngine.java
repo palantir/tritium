@@ -36,6 +36,10 @@ final class InstrumentedSslEngine extends SSLEngine {
 
     // n.b. This value is set using 'beginHandshake' for renegotiation. We instrument both because ciphers may change.
     private final AtomicBoolean handshaking = new AtomicBoolean(true);
+    private final AtomicBoolean completedInitialHandshake = new AtomicBoolean(false);
+    // Null on JDK 28+ where ExtendedSSLSession.getNamedGroup() is available directly.
+    private final @Nullable TlsHandshakeInspector inspector =
+            TlsHandshakeInspector.hasSessionNamedGroupApi() ? null : new TlsHandshakeInspector();
     private final SSLEngine engine;
     private final TlsMetrics metrics;
     private final String name;
@@ -83,32 +87,68 @@ final class InstrumentedSslEngine extends SSLEngine {
 
     @Override
     public SSLEngineResult wrap(ByteBuffer src, ByteBuffer dst) throws SSLException {
-        return check(engine.wrap(src, dst));
+        boolean inspect = shouldInspectServerOutput();
+        int dstStart = inspect ? dst.position() : 0;
+        SSLEngineResult result = engine.wrap(src, dst);
+        if (inspect && result.bytesProduced() > 0) {
+            inspectSafely(dst, dstStart, dstStart + result.bytesProduced());
+        }
+        return check(result);
     }
 
     @Override
     public SSLEngineResult wrap(ByteBuffer[] sources, ByteBuffer byteBuffer) throws SSLException {
-        return check(engine.wrap(sources, byteBuffer));
+        boolean inspect = shouldInspectServerOutput();
+        int dstStart = inspect ? byteBuffer.position() : 0;
+        SSLEngineResult result = engine.wrap(sources, byteBuffer);
+        if (inspect && result.bytesProduced() > 0) {
+            inspectSafely(byteBuffer, dstStart, dstStart + result.bytesProduced());
+        }
+        return check(result);
     }
 
     @Override
     public SSLEngineResult wrap(ByteBuffer[] sources, int offset, int length, ByteBuffer dest) throws SSLException {
-        return check(engine.wrap(sources, offset, length, dest));
+        boolean inspect = shouldInspectServerOutput();
+        int dstStart = inspect ? dest.position() : 0;
+        SSLEngineResult result = engine.wrap(sources, offset, length, dest);
+        if (inspect && result.bytesProduced() > 0) {
+            inspectSafely(dest, dstStart, dstStart + result.bytesProduced());
+        }
+        return check(result);
     }
 
     @Override
     public SSLEngineResult unwrap(ByteBuffer src, ByteBuffer dst) throws SSLException {
-        return check(engine.unwrap(src, dst));
+        boolean inspect = shouldInspectClientInput();
+        int srcStart = inspect ? src.position() : 0;
+        SSLEngineResult result = engine.unwrap(src, dst);
+        if (inspect && result.bytesConsumed() > 0) {
+            inspectSafely(src, srcStart, srcStart + result.bytesConsumed());
+        }
+        return check(result);
     }
 
     @Override
     public SSLEngineResult unwrap(ByteBuffer byteBuffer, ByteBuffer[] byteBuffers) throws SSLException {
-        return check(engine.unwrap(byteBuffer, byteBuffers));
+        boolean inspect = shouldInspectClientInput();
+        int srcStart = inspect ? byteBuffer.position() : 0;
+        SSLEngineResult result = engine.unwrap(byteBuffer, byteBuffers);
+        if (inspect && result.bytesConsumed() > 0) {
+            inspectSafely(byteBuffer, srcStart, srcStart + result.bytesConsumed());
+        }
+        return check(result);
     }
 
     @Override
     public SSLEngineResult unwrap(ByteBuffer src, ByteBuffer[] dsts, int offset, int length) throws SSLException {
-        return check(engine.unwrap(src, dsts, offset, length));
+        boolean inspect = shouldInspectClientInput();
+        int srcStart = inspect ? src.position() : 0;
+        SSLEngineResult result = engine.unwrap(src, dsts, offset, length);
+        if (inspect && result.bytesConsumed() > 0) {
+            inspectSafely(src, srcStart, srcStart + result.bytesConsumed());
+        }
+        return check(result);
     }
 
     @Override
@@ -179,6 +219,14 @@ final class InstrumentedSslEngine extends SSLEngine {
     @Override
     public void beginHandshake() throws SSLException {
         engine.beginHandshake();
+        if (inspector != null) {
+            if (completedInitialHandshake.get()) {
+                // Subsequent handshakes (e.g. TLS 1.2 renegotiation) are encrypted under the established session keys.
+                inspector.markUninspectable();
+            } else {
+                inspector.reset();
+            }
+        }
         handshaking.set(true);
     }
 
@@ -279,13 +327,38 @@ final class InstrumentedSslEngine extends SSLEngine {
         return Objects.hash(engine, name);
     }
 
+    private boolean shouldInspectServerOutput() {
+        return inspector != null && handshaking.get() && !inspector.isDone() && !engine.getUseClientMode();
+    }
+
+    private boolean shouldInspectClientInput() {
+        return inspector != null && handshaking.get() && !inspector.isDone() && engine.getUseClientMode();
+    }
+
+    private void inspectSafely(ByteBuffer buffer, int startPos, int endPos) {
+        if (inspector == null) {
+            return;
+        }
+        try {
+            inspector.inspectServerFlight(buffer, startPos, endPos);
+        } catch (RuntimeException e) {
+            log.debug("Failed to inspect TLS handshake key exchange", e);
+        }
+    }
+
     private SSLEngineResult check(SSLEngineResult result) {
         if (result.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.FINISHED
                 && handshaking.compareAndSet(/* expectedValue= */ true, /* newValue= */ false)) {
+            completedInitialHandshake.set(true);
             try {
                 SSLSession session = engine.getSession();
                 if (session != null) {
-                    HandshakeInstrumentation.record(metrics, name, session.getCipherSuite(), session.getProtocol());
+                    String cipherSuite = session.getCipherSuite();
+                    String protocol = session.getProtocol();
+                    String keyExchange = inspector != null
+                            ? inspector.resolveKeyExchange(cipherSuite)
+                            : TlsHandshakeInspector.resolveFromSession(session, protocol, cipherSuite);
+                    HandshakeInstrumentation.record(metrics, name, cipherSuite, protocol, keyExchange);
                 }
             } catch (RuntimeException e) {
                 log.warn("Failed to record handshake metrics", e);

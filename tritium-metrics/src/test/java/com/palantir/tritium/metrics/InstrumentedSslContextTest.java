@@ -30,6 +30,7 @@ import io.undertow.server.handlers.ResponseCodeHandler;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Method;
 import java.net.URI;
 import java.net.URL;
 import java.net.http.HttpClient;
@@ -40,6 +41,7 @@ import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Objects;
@@ -47,6 +49,8 @@ import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
@@ -55,6 +59,8 @@ import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.Response;
+import org.awaitility.Awaitility;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -107,6 +113,7 @@ final class InstrumentedSslContextTest {
                         .putSafeTags("context", contextName)
                         .putSafeTags("cipher", ENABLED_CIPHER)
                         .putSafeTags("protocol", ENABLED_PROTOCOL)
+                        .putSafeTags("keyExchange", "unknown")
                         .build());
         assertThat(metrics.getMetrics()).containsOnlyKeys(name);
         assertThat(metrics.meter(name).getCount()).isOne();
@@ -140,6 +147,7 @@ final class InstrumentedSslContextTest {
                         .putSafeTags("cipher", ENABLED_CIPHER)
                         .putSafeTags("protocol", ENABLED_PROTOCOL)
                         .build());
+        assertThat(name.safeTags().get("keyExchange")).isIn("x25519", "secp256r1");
         assertThat(metrics.getMetrics()).containsOnlyKeys(name);
         assertThat(metrics.meter(name).getCount()).isOne();
     }
@@ -262,8 +270,113 @@ final class InstrumentedSslContextTest {
                         .putSafeTags("cipher", ENABLED_CIPHER)
                         .putSafeTags("protocol", ENABLED_PROTOCOL)
                         .build());
+        assertThat(name.safeTags().get("keyExchange")).isIn("x25519", "secp256r1");
         assertThat(metrics.getMetrics()).containsOnlyKeys(name);
         assertThat(metrics.meter(name).getCount()).isOne();
+    }
+
+    @Test
+    void testServerTls13KeyExchangeMetrics() throws Exception {
+        TaggedMetricRegistry metrics = new DefaultTaggedMetricRegistry();
+        String contextName = "tls13-server";
+        try (Closeable ignored =
+                tls13Server(MetricRegistries.instrument(metrics, newTlsServerContext(), contextName))) {
+            for (String group : new String[] {"X25519MLKEM768", "x25519", "secp256r1", "secp384r1"}) {
+                handshake(newTlsClientContext(), "TLSv1.3", new String[] {group});
+                Awaitility.waitAtMost(Duration.ofSeconds(3)).untilAsserted(() -> {
+                    MetricName name = findName(
+                            metrics,
+                            MetricName.builder()
+                                    .safeName("tls.handshake")
+                                    .putSafeTags("context", contextName)
+                                    .putSafeTags("protocol", "TLSv1.3")
+                                    .putSafeTags("keyExchange", group)
+                                    .build());
+                    assertThat(metrics.meter(name).getCount()).isOne();
+                });
+            }
+
+            // Trigger a real TLS 1.3 HelloRetryRequest: SecP256r1MLKEM768 is not enabled on the server by default,
+            // so the server emits HRR + middlebox ChangeCipherSpec before completing with X25519MLKEM768.
+            handshake(newTlsClientContext(), "TLSv1.3", new String[] {"SecP256r1MLKEM768", "X25519MLKEM768"});
+            Awaitility.waitAtMost(Duration.ofSeconds(3)).untilAsserted(() -> {
+                MetricName pqName = findName(
+                        metrics,
+                        MetricName.builder()
+                                .safeName("tls.handshake")
+                                .putSafeTags("context", contextName)
+                                .putSafeTags("protocol", "TLSv1.3")
+                                .putSafeTags("keyExchange", "X25519MLKEM768")
+                                .build());
+                assertThat(metrics.meter(pqName).getCount()).isEqualTo(2);
+            });
+        }
+    }
+
+    @Test
+    void testClientSslEngineTls13KeyExchangeMetrics() throws Exception {
+        TaggedMetricRegistry metrics = new DefaultTaggedMetricRegistry();
+        String contextName = "tls13-jdk-client";
+        try (Closeable ignored = tls13Server(newTlsServerContext())) {
+            SSLParameters params = new SSLParameters();
+            params.setProtocols(new String[] {"TLSv1.3"});
+
+            SSLContext clientContext = MetricRegistries.instrument(metrics, newTlsClientContext(), contextName);
+            HttpClient client = HttpClient.newBuilder()
+                    .sslContext(clientContext)
+                    .sslParameters(params)
+                    .version(Version.HTTP_1_1)
+                    .build();
+            HttpRequest request = HttpRequest.newBuilder()
+                    .GET()
+                    .uri(URI.create("https://localhost:" + PORT))
+                    .build();
+            HttpResponse<String> response = client.send(request, BodyHandlers.ofString(StandardCharsets.UTF_8));
+            assertThat(response.statusCode()).isEqualTo(200);
+
+            MetricName name = findName(
+                    metrics,
+                    MetricName.builder()
+                            .safeName("tls.handshake")
+                            .putSafeTags("context", contextName)
+                            .putSafeTags("protocol", "TLSv1.3")
+                            .putSafeTags("keyExchange", "X25519MLKEM768")
+                            .build());
+            assertThat(metrics.meter(name).getCount()).isOne();
+        }
+    }
+
+    @Test
+    void testServerTls12ResumedSessionKeyExchange() throws Exception {
+        TaggedMetricRegistry metrics = new DefaultTaggedMetricRegistry();
+        String contextName = "tls12-resumed-server";
+        try (Closeable ignored = server(MetricRegistries.instrument(metrics, newServerContext(), contextName))) {
+            SSLContext sharedClientContext = newClientContext();
+            handshake(sharedClientContext, "TLSv1.2", new String[] {"secp256r1"});
+            handshake(sharedClientContext, "TLSv1.2", new String[] {"secp256r1"});
+            Awaitility.waitAtMost(Duration.ofSeconds(3)).untilAsserted(() -> {
+                MetricName initial = findName(
+                        metrics,
+                        MetricName.builder()
+                                .safeName("tls.handshake")
+                                .putSafeTags("context", contextName)
+                                .putSafeTags("cipher", ENABLED_CIPHER)
+                                .putSafeTags("protocol", ENABLED_PROTOCOL)
+                                .putSafeTags("keyExchange", "secp256r1")
+                                .build());
+                MetricName resumed = findName(
+                        metrics,
+                        MetricName.builder()
+                                .safeName("tls.handshake")
+                                .putSafeTags("context", contextName)
+                                .putSafeTags("cipher", ENABLED_CIPHER)
+                                .putSafeTags("protocol", ENABLED_PROTOCOL)
+                                .putSafeTags("keyExchange", "resumed")
+                                .build());
+                assertThat(metrics.meter(initial).getCount()).isOne();
+                assertThat(metrics.meter(resumed).getCount()).isOne();
+            });
+        }
     }
 
     @Test
@@ -322,20 +435,63 @@ final class InstrumentedSslContextTest {
         return server::stop;
     }
 
+    private static Closeable tls13Server(SSLContext context) {
+        Undertow server = Undertow.builder()
+                .addHttpsListener(PORT, "0.0.0.0", context)
+                .setWorkerThreads(1)
+                .setIoThreads(1)
+                .setServerOption(UndertowOptions.ENABLE_HTTP2, true)
+                .setServerOption(UndertowOptions.SHUTDOWN_TIMEOUT, 1000)
+                .setSocketOption(Options.SSL_ENABLED_PROTOCOLS, Sequence.of("TLSv1.3"))
+                .setHandler(ResponseCodeHandler.HANDLE_200)
+                .build();
+        server.start();
+        return server::stop;
+    }
+
+    private static void handshake(SSLContext sslContext, String protocol, @Nullable String[] namedGroups)
+            throws Exception {
+        try (SSLSocket socket = (SSLSocket) sslContext.getSocketFactory().createSocket("localhost", PORT)) {
+            SSLParameters params = socket.getSSLParameters();
+            params.setProtocols(new String[] {protocol});
+            if (namedGroups != null) {
+                setNamedGroups(params, namedGroups);
+            }
+            socket.setSSLParameters(params);
+            socket.startHandshake();
+            assertThat(socket.getSession().getProtocol()).isEqualTo(protocol);
+        }
+    }
+
+    private static void setNamedGroups(SSLParameters params, String[] namedGroups) throws Exception {
+        // Use reflection because tritium-metrics compiles with libraryTarget=17 while runtime is JDK 25
+        Method setNamedGroups = SSLParameters.class.getMethod("setNamedGroups", String[].class);
+        setNamedGroups.invoke(params, (Object) namedGroups);
+    }
+
     private static SSLContext newClientContext() throws IOException, GeneralSecurityException {
-        return newSslContext("client_keystore.jks", "clientStore");
+        return newSslContext("client_keystore.jks", "clientStore", ENABLED_PROTOCOL);
     }
 
     private static SSLContext newServerContext() throws IOException, GeneralSecurityException {
-        return newSslContext("server_keystore.jks", "serverStore");
+        return newSslContext("server_keystore.jks", "serverStore", ENABLED_PROTOCOL);
     }
 
-    private static SSLContext newSslContext(String name, String pass) throws IOException, GeneralSecurityException {
+    private static SSLContext newTlsClientContext() throws IOException, GeneralSecurityException {
+        return newSslContext("client_keystore.jks", "clientStore", "TLS");
+    }
+
+    private static SSLContext newTlsServerContext() throws IOException, GeneralSecurityException {
+        return newSslContext("server_keystore.jks", "serverStore", "TLS");
+    }
+
+    private static SSLContext newSslContext(String name, String pass, String protocol)
+            throws IOException, GeneralSecurityException {
         KeyStore keystore = loadKeystore(name, pass);
         KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         kmf.init(keystore, pass.toCharArray());
 
-        SSLContext context = SSLContext.getInstance(ENABLED_PROTOCOL);
+        SSLContext context = SSLContext.getInstance(protocol);
         context.init(kmf.getKeyManagers(), new TrustManager[] {newTrustManager()}, null);
         return context;
     }
@@ -369,6 +525,8 @@ final class InstrumentedSslContextTest {
                         && name.safeTags()
                                 .entrySet()
                                 .containsAll(baseName.safeTags().entrySet()))
-                .collect(MoreCollectors.onlyElement());
+                .collect(MoreCollectors.toOptional())
+                .orElseThrow(() -> new AssertionError("Expected metric matching " + baseName + " but found "
+                        + metrics.getMetrics().keySet()));
     }
 }

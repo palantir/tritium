@@ -22,6 +22,7 @@ import java.net.InetAddress;
 import java.net.Socket;
 import java.util.Objects;
 import javax.net.ssl.HandshakeCompletedListener;
+import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 import org.jspecify.annotations.Nullable;
@@ -114,7 +115,14 @@ final class InstrumentedSslSocketFactory extends SSLSocketFactory {
     }
 
     static HandshakeCompletedListener newHandshakeListener(TlsMetrics metrics, String name) {
-        return event -> HandshakeInstrumentation.record(
-                metrics, name, event.getCipherSuite(), event.getSession().getProtocol());
+        // Uses ExtendedSSLSession.getNamedGroup() on JDK 28+; falls back to "unknown" on earlier JDKs because
+        // SSLSocket does not expose raw handshake records.
+        return event -> {
+            SSLSession session = event.getSession();
+            String cipherSuite = event.getCipherSuite();
+            String protocol = session.getProtocol();
+            String keyExchange = TlsHandshakeInspector.resolveFromSession(session, protocol, cipherSuite);
+            HandshakeInstrumentation.record(metrics, name, cipherSuite, protocol, keyExchange);
+        };
     }
 }

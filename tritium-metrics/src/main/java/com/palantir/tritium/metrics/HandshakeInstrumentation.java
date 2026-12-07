@@ -29,19 +29,22 @@ final class HandshakeInstrumentation {
 
     private static final SafeLogger log = SafeLoggerFactory.get(HandshakeInstrumentation.class);
 
-    static void record(TlsMetrics metrics, String contextName, String cipherSuite, String protocol) {
+    static void record(
+            TlsMetrics metrics, String contextName, String cipherSuite, String protocol, String keyExchange) {
         metrics.handshake()
                 .context(contextName)
                 .cipher(cipherSuite)
                 .protocol(protocol)
+                .keyExchange(keyExchange)
                 .build()
                 .mark();
         if (log.isDebugEnabled()) {
             log.debug(
-                    "TLS Handshake completed for context {}, cipher {}, protocol {}",
+                    "TLS Handshake completed for context {}, cipher {}, protocol {}, keyExchange {}",
                     SafeArg.of("context", contextName),
                     SafeArg.of("cipherSuite", cipherSuite),
-                    SafeArg.of("protocol", protocol));
+                    SafeArg.of("protocol", protocol),
+                    SafeArg.of("keyExchange", keyExchange));
         }
     }
 
