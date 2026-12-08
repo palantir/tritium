@@ -143,11 +143,8 @@ final class TlsHandshakeInspector {
         if ("TLSv1.3".equals(protocol)) {
             return KEY_EXCHANGE_PSK;
         }
-        if ("TLSv1.2".equals(protocol)) {
-            if (cipherSuite != null && cipherSuite.startsWith("TLS_RSA_")) {
-                return KEY_EXCHANGE_RSA;
-            }
-            // JDK 28+ sets the named group to null on the reused session for TLS 1.2 abbreviated resumptions.
+        if ("TLSv1.2".equals(protocol) && cipherSuite != null && cipherSuite.startsWith("TLS_ECDHE_")) {
+            // Full ECDHE handshakes require a named group. RSA and DHE can lack one without being resumed.
             return KEY_EXCHANGE_RESUMED;
         }
         return KEY_EXCHANGE_UNKNOWN;

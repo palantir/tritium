@@ -34,6 +34,7 @@ import org.jspecify.annotations.Nullable;
  * Dedicated debug logger for TLS handshakes that do not negotiate TLS 1.3 with a post-quantum or hybrid post-quantum
  * key exchange. Separate from {@link HandshakeInstrumentation} so operators can enable debug logging exclusively for
  * classical or non-TLS-1.3 handshakes without logging every healthy handshake or enabling socket listener threads.
+ * TLS 1.3 handshakes with an unknown key exchange are omitted.
  */
 final class NonPostQuantumHandshake {
 
@@ -41,7 +42,7 @@ final class NonPostQuantumHandshake {
 
     static void maybeLog(
             String contextName, SSLSession session, String cipherSuite, String protocol, String keyExchange) {
-        if (!log.isDebugEnabled() || isTls13PostQuantum(protocol, keyExchange)) {
+        if (!log.isDebugEnabled() || !shouldLog(protocol, keyExchange)) {
             return;
         }
         log.debug(
@@ -56,8 +57,10 @@ final class NonPostQuantumHandshake {
                 UnsafeArg.of("requestedServerNames", getRequestedServerNames(session)));
     }
 
-    static boolean isTls13PostQuantum(@Nullable String protocol, @Nullable String keyExchange) {
-        return "TLSv1.3".equals(protocol) && TlsHandshakeInspector.isPostQuantumKeyExchange(keyExchange);
+    static boolean shouldLog(String protocol, String keyExchange) {
+        return !"TLSv1.3".equals(protocol)
+                || (!TlsHandshakeInspector.KEY_EXCHANGE_UNKNOWN.equals(keyExchange)
+                        && !TlsHandshakeInspector.isPostQuantumKeyExchange(keyExchange));
     }
 
     static @Nullable String getPeerPrincipalName(SSLSession session) {

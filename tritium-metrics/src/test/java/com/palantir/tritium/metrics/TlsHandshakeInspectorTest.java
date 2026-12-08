@@ -230,18 +230,8 @@ final class TlsHandshakeInspectorTest {
                         session, "TLSv1.2", "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", handle))
                 .isEqualTo("secp256r1");
 
-        // JDK 28 sets named group to null on TLS 1.2 abbreviated resumptions.
-        when(session.getNamedGroup()).thenReturn(null);
-        assertThat(TlsHandshakeInspector.resolveFromSession(
-                        session, "TLSv1.2", "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", handle))
-                .isEqualTo("resumed");
-
-        // TLS 1.2 static RSA has no named group.
-        assertThat(TlsHandshakeInspector.resolveFromSession(
-                        session, "TLSv1.2", "TLS_RSA_WITH_AES_256_GCM_SHA384", handle))
-                .isEqualTo("rsa");
-
         // TLS 1.3 with null named group corresponds to pure PSK (psk_ke).
+        when(session.getNamedGroup()).thenReturn(null);
         assertThat(TlsHandshakeInspector.resolveFromSession(session, "TLSv1.3", "TLS_AES_256_GCM_SHA384", handle))
                 .isEqualTo("psk");
 
@@ -263,30 +253,48 @@ final class TlsHandshakeInspectorTest {
                 .isEqualTo("unknown");
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, resumed",
+        "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, resumed",
+        "TLS_DHE_RSA_WITH_AES_256_GCM_SHA384, unknown",
+        "TLS_DHE_DSS_WITH_AES_256_GCM_SHA384, unknown",
+        "TLS_RSA_WITH_AES_256_GCM_SHA384, unknown"
+    })
+    void resolvesTls12SessionWithoutNamedGroup(String cipherSuite, String expected) throws Exception {
+        MethodHandle handle = MethodHandles.lookup()
+                .findVirtual(FakeJdk28Session.class, "getNamedGroup", MethodType.methodType(String.class))
+                .asType(MethodType.methodType(String.class, ExtendedSSLSession.class));
+        FakeJdk28Session session = mock(FakeJdk28Session.class);
+        when(session.getNamedGroup()).thenReturn(null);
+
+        assertThat(TlsHandshakeInspector.resolveFromSession(session, "TLSv1.2", cipherSuite, handle))
+                .isEqualTo(expected);
+    }
+
     abstract static class FakeJdk28Session extends ExtendedSSLSession {
         public abstract @Nullable String getNamedGroup();
     }
 
     @ParameterizedTest
     @CsvSource({
-        "TLSv1.3, X25519MLKEM768, true",
-        "TLSv1.3, SecP256r1MLKEM768, true",
-        "TLSv1.3, SecP384r1MLKEM1024, true",
-        "TLSv1.3, MLKEM512, true",
-        "TLSv1.3, MLKEM768, true",
-        "TLSv1.3, MLKEM1024, true",
-        "TLSv1.3, x25519, false",
-        "TLSv1.3, secp256r1, false",
-        "TLSv1.3, psk, false",
+        "TLSv1.3, X25519MLKEM768, false",
+        "TLSv1.3, SecP256r1MLKEM768, false",
+        "TLSv1.3, SecP384r1MLKEM1024, false",
+        "TLSv1.3, MLKEM512, false",
+        "TLSv1.3, MLKEM768, false",
+        "TLSv1.3, MLKEM1024, false",
+        "TLSv1.3, x25519, true",
+        "TLSv1.3, secp256r1, true",
+        "TLSv1.3, psk, true",
         "TLSv1.3, unknown, false",
-        "TLSv1.2, X25519MLKEM768, false",
-        "TLSv1.2, secp256r1, false",
-        "TLSv1.2, resumed, false",
-        "TLSv1.2, rsa, false"
+        "TLSv1.2, secp256r1, true",
+        "TLSv1.2, resumed, true",
+        "TLSv1.2, rsa, true",
+        "TLSv1.2, unknown, true"
     })
-    void classifiesTls13PostQuantumHandshakes(String protocol, String keyExchange, boolean expected) {
-        assertThat(NonPostQuantumHandshake.isTls13PostQuantum(protocol, keyExchange))
-                .isEqualTo(expected);
+    void logsOnlyKnownNonPostQuantumHandshakes(String protocol, String keyExchange, boolean expected) {
+        assertThat(NonPostQuantumHandshake.shouldLog(protocol, keyExchange)).isEqualTo(expected);
     }
 
     @Test

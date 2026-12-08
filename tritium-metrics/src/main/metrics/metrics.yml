@@ -61,7 +61,8 @@ namespaces:
               (TLS 1.2 session resumption, which performs no new key exchange), `rsa` (TLS 1.2 static RSA), and
               `unknown` when the key exchange cannot be determined. Before JDK 28, `unknown` includes all SSLSocket
               handshakes and renegotiations. From JDK 28, it includes TLS providers that do not implement
-              `ExtendedSSLSession.getNamedGroup()`.
+              `ExtendedSSLSession.getNamedGroup()`, and TLS 1.2 RSA or DHE sessions without a named group,
+              where the API cannot distinguish a full handshake from resumption.
         docs: Measures the rate of TLS handshake by SSLContext, cipher suite, TLS protocol, and key exchange. A high rate of handshake suggests that clients are not properly reusing connections, which results in additional CPU overhead and round trips.
   executor:
     docs: Executor metrics.
