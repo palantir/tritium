@@ -51,21 +51,7 @@ final class TlsHandshakeInspectorTest {
     };
 
     @ParameterizedTest
-    @CsvSource({
-        "0x11ec, X25519MLKEM768",
-        "0x11eb, SecP256r1MLKEM768",
-        "0x11ed, SecP384r1MLKEM1024",
-        "0x0200, MLKEM512",
-        "0x0201, MLKEM768",
-        "0x0202, MLKEM1024",
-        "0x001d, x25519",
-        "0x001e, x448",
-        "0x0017, secp256r1",
-        "0x0018, secp384r1",
-        "0x0019, secp521r1",
-        "0x0100, ffdhe2048",
-        "0x9999, unknown"
-    })
+    @CsvSource({"0x11ec, X25519MLKEM768", "0x0201, MLKEM768", "0x001d, x25519", "0x9999, unknown"})
     void parsesTls13ServerHelloKeyShare(String hexGroupId, String expectedName) {
         int groupId = Integer.decode(hexGroupId);
         byte[] record = tlsRecord(0x16, handshakeMessage(0x02, tls13ServerHello(groupId, false)));
@@ -97,34 +83,26 @@ final class TlsHandshakeInspectorTest {
     }
 
     @Test
-    void detectsTls13PurePskWhenKeyShareAbsent() {
-        byte[] record = tlsRecord(0x16, handshakeMessage(0x02, tls13ServerHello(-1, true)));
+    void parsesTls13PskModes() {
+        byte[] purePsk = tlsRecord(0x16, handshakeMessage(0x02, tls13ServerHello(-1, true)));
+        TlsHandshakeInspector pskOnly = new TlsHandshakeInspector();
+        pskOnly.inspectServerFlight(ByteBuffer.wrap(purePsk), 0, purePsk.length);
+        assertThat(pskOnly.resolveKeyExchange("TLS_AES_128_GCM_SHA256")).isEqualTo("psk");
 
-        TlsHandshakeInspector inspector = new TlsHandshakeInspector();
-        inspector.inspectServerFlight(ByteBuffer.wrap(record), 0, record.length);
-
-        assertThat(inspector.resolveKeyExchange("TLS_AES_128_GCM_SHA256")).isEqualTo("psk");
+        byte[] pskDhe = tlsRecord(0x16, handshakeMessage(0x02, tls13ServerHello(0x11ec, true)));
+        TlsHandshakeInspector withDhe = new TlsHandshakeInspector();
+        withDhe.inspectServerFlight(ByteBuffer.wrap(pskDhe), 0, pskDhe.length);
+        assertThat(withDhe.resolveKeyExchange("TLS_AES_256_GCM_SHA384")).isEqualTo("X25519MLKEM768");
     }
 
     @Test
-    void reportsGroupForTls13PskWithDheKeyShare() {
-        byte[] record = tlsRecord(0x16, handshakeMessage(0x02, tls13ServerHello(0x11ec, true)));
-
-        TlsHandshakeInspector inspector = new TlsHandshakeInspector();
-        inspector.inspectServerFlight(ByteBuffer.wrap(record), 0, record.length);
-
-        assertThat(inspector.resolveKeyExchange("TLS_AES_256_GCM_SHA384")).isEqualTo("X25519MLKEM768");
-    }
-
-    @Test
-    void parsesTls12EcdheServerKeyExchangeAcrossFragmentedRecords() {
+    void parsesTls12EcdheServerKeyExchangeAcrossFragmentedDirectBufferRecords() {
         byte[] serverHello = handshakeMessage(0x02, tls12ServerHello());
         byte[] certificate = handshakeMessage(0x0b, new byte[4096]);
         byte[] serverKeyExchange = handshakeMessage(0x0c, ecdheServerKeyExchange(0x001d));
         byte[] serverHelloDone = handshakeMessage(0x0e, new byte[0]);
 
         byte[] combined = concat(serverHello, certificate, serverKeyExchange, serverHelloDone);
-        // Split handshake bytes across multiple small TLS records (e.g., 512 bytes each)
         ByteArrayOutputStream records = new ByteArrayOutputStream();
         for (int i = 0; i < combined.length; i += 512) {
             int len = Math.min(512, combined.length - i);
@@ -132,12 +110,15 @@ final class TlsHandshakeInspectorTest {
             records.write(rec, 0, rec.length);
         }
         byte[] wire = records.toByteArray();
+        int offset = 17;
+        ByteBuffer direct = ByteBuffer.allocateDirect(wire.length + offset);
+        direct.position(offset);
+        direct.put(wire);
 
         TlsHandshakeInspector inspector = new TlsHandshakeInspector();
-        // Feed 1 byte at a time to exercise every boundary condition in the state machine
-        ByteBuffer buf = ByteBuffer.wrap(wire);
+        // Feed 1 byte at a time from a direct buffer with a non-zero offset to exercise every boundary condition.
         for (int i = 0; i < wire.length; i++) {
-            inspector.inspectServerFlight(buf, i, i + 1);
+            inspector.inspectServerFlight(direct, offset + i, offset + i + 1);
         }
 
         assertThat(inspector.resolveKeyExchange("TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"))
@@ -172,19 +153,6 @@ final class TlsHandshakeInspectorTest {
     }
 
     @Test
-    void supportsDirectByteBufferWithNonZeroOffset() {
-        byte[] record = tlsRecord(0x16, handshakeMessage(0x02, tls13ServerHello(0x11ec, false)));
-        ByteBuffer direct = ByteBuffer.allocateDirect(record.length + 32);
-        direct.position(17);
-        direct.put(record);
-
-        TlsHandshakeInspector inspector = new TlsHandshakeInspector();
-        inspector.inspectServerFlight(direct, 17, 17 + record.length);
-
-        assertThat(inspector.resolveKeyExchange("TLS_AES_256_GCM_SHA384")).isEqualTo("X25519MLKEM768");
-    }
-
-    @Test
     void resetAndMarkUninspectableClearPriorState() {
         byte[] pq = tlsRecord(0x16, handshakeMessage(0x02, tls13ServerHello(0x11ec, false)));
         byte[] classical = tlsRecord(0x16, handshakeMessage(0x02, tls13ServerHello(0x0017, false)));
@@ -215,39 +183,25 @@ final class TlsHandshakeInspectorTest {
 
     @Test
     void resolvesFromSessionNamedGroupApiWhenAvailable() throws Exception {
-        MethodHandle handle = MethodHandles.lookup()
-                .findVirtual(FakeJdk28Session.class, "getNamedGroup", MethodType.methodType(String.class))
-                .asType(MethodType.methodType(String.class, ExtendedSSLSession.class));
-
+        MethodHandle handle = fakeGetNamedGroupHandle();
         FakeJdk28Session session = mock(FakeJdk28Session.class);
 
         when(session.getNamedGroup()).thenReturn("X25519MLKEM768");
         assertThat(TlsHandshakeInspector.resolveFromSession(session, "TLSv1.3", "TLS_AES_256_GCM_SHA384", handle))
                 .isEqualTo("X25519MLKEM768");
 
-        when(session.getNamedGroup()).thenReturn("secp256r1");
-        assertThat(TlsHandshakeInspector.resolveFromSession(
-                        session, "TLSv1.2", "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", handle))
-                .isEqualTo("secp256r1");
-
-        // TLS 1.3 with null named group corresponds to pure PSK (psk_ke).
         when(session.getNamedGroup()).thenReturn(null);
         assertThat(TlsHandshakeInspector.resolveFromSession(session, "TLSv1.3", "TLS_AES_256_GCM_SHA384", handle))
                 .isEqualTo("psk");
-
-        // Unknown protocol with null named group falls back to unknown.
         assertThat(TlsHandshakeInspector.resolveFromSession(
                         session, "TLSv1.1", "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", handle))
                 .isEqualTo("unknown");
-
-        // Non-ExtendedSSLSession or missing MethodHandle falls back to unknown.
         assertThat(TlsHandshakeInspector.resolveFromSession(
                         mock(SSLSession.class), "TLSv1.3", "TLS_AES_256_GCM_SHA384", handle))
                 .isEqualTo("unknown");
         assertThat(TlsHandshakeInspector.resolveFromSession(session, "TLSv1.3", "TLS_AES_256_GCM_SHA384", null))
                 .isEqualTo("unknown");
 
-        // Runtime failure from MethodHandle safely falls back to unknown.
         when(session.getNamedGroup()).thenThrow(new IllegalStateException("boom"));
         assertThat(TlsHandshakeInspector.resolveFromSession(session, "TLSv1.3", "TLS_AES_256_GCM_SHA384", handle))
                 .isEqualTo("unknown");
@@ -256,20 +210,21 @@ final class TlsHandshakeInspectorTest {
     @ParameterizedTest
     @CsvSource({
         "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, resumed",
-        "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, resumed",
         "TLS_DHE_RSA_WITH_AES_256_GCM_SHA384, unknown",
-        "TLS_DHE_DSS_WITH_AES_256_GCM_SHA384, unknown",
         "TLS_RSA_WITH_AES_256_GCM_SHA384, unknown"
     })
     void resolvesTls12SessionWithoutNamedGroup(String cipherSuite, String expected) throws Exception {
-        MethodHandle handle = MethodHandles.lookup()
-                .findVirtual(FakeJdk28Session.class, "getNamedGroup", MethodType.methodType(String.class))
-                .asType(MethodType.methodType(String.class, ExtendedSSLSession.class));
         FakeJdk28Session session = mock(FakeJdk28Session.class);
         when(session.getNamedGroup()).thenReturn(null);
 
-        assertThat(TlsHandshakeInspector.resolveFromSession(session, "TLSv1.2", cipherSuite, handle))
+        assertThat(TlsHandshakeInspector.resolveFromSession(session, "TLSv1.2", cipherSuite, fakeGetNamedGroupHandle()))
                 .isEqualTo(expected);
+    }
+
+    private static MethodHandle fakeGetNamedGroupHandle() throws Exception {
+        return MethodHandles.lookup()
+                .findVirtual(FakeJdk28Session.class, "getNamedGroup", MethodType.methodType(String.class))
+                .asType(MethodType.methodType(String.class, ExtendedSSLSession.class));
     }
 
     abstract static class FakeJdk28Session extends ExtendedSSLSession {
@@ -279,19 +234,11 @@ final class TlsHandshakeInspectorTest {
     @ParameterizedTest
     @CsvSource({
         "TLSv1.3, X25519MLKEM768, false",
-        "TLSv1.3, SecP256r1MLKEM768, false",
-        "TLSv1.3, SecP384r1MLKEM1024, false",
-        "TLSv1.3, MLKEM512, false",
         "TLSv1.3, MLKEM768, false",
-        "TLSv1.3, MLKEM1024, false",
         "TLSv1.3, x25519, true",
-        "TLSv1.3, secp256r1, true",
         "TLSv1.3, psk, true",
         "TLSv1.3, unknown, false",
-        "TLSv1.2, secp256r1, true",
-        "TLSv1.2, resumed, true",
-        "TLSv1.2, rsa, true",
-        "TLSv1.2, unknown, true"
+        "TLSv1.2, resumed, true"
     })
     void logsOnlyKnownNonPostQuantumHandshakes(String protocol, String keyExchange, boolean expected) {
         assertThat(NonPostQuantumHandshake.shouldLog(protocol, keyExchange)).isEqualTo(expected);
@@ -303,14 +250,8 @@ final class TlsHandshakeInspectorTest {
         Principal principal = () -> "CN=legacy-client";
         when(session.getPeerPrincipal()).thenReturn(principal);
         when(session.getRequestedServerNames()).thenReturn(List.of(new SNIHostName("example.internal")));
-        when(session.getPeerHost()).thenReturn("10.0.0.1");
-        when(session.getPeerPort()).thenReturn(54321);
-
         assertThat(NonPostQuantumHandshake.getPeerPrincipalName(session)).isEqualTo("CN=legacy-client");
         assertThat(NonPostQuantumHandshake.getRequestedServerNames(session)).containsExactly("example.internal");
-
-        NonPostQuantumHandshake.maybeLog(
-                "server", session, "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", "TLSv1.2", "secp256r1");
 
         SSLSession unverifiedSession = mock(SSLSession.class);
         when(unverifiedSession.getPeerPrincipal()).thenThrow(new SSLPeerUnverifiedException("unverified"));

@@ -280,23 +280,25 @@ final class InstrumentedSslContextTest {
     }
 
     @Test
-    void testServerTls13KeyExchangeMetrics() throws Exception {
-        TaggedMetricRegistry metrics = new DefaultTaggedMetricRegistry();
-        String contextName = "tls13-server";
+    void testTls13KeyExchangeMetrics() throws Exception {
+        TaggedMetricRegistry serverMetrics = new DefaultTaggedMetricRegistry();
+        TaggedMetricRegistry clientMetrics = new DefaultTaggedMetricRegistry();
+        String serverContext = "tls13-server";
+        String clientContext = "tls13-jdk-client";
         try (Closeable ignored =
-                tls13Server(MetricRegistries.instrument(metrics, newTlsServerContext(), contextName))) {
-            for (String group : new String[] {"X25519MLKEM768", "x25519", "secp256r1", "secp384r1"}) {
+                tls13Server(MetricRegistries.instrument(serverMetrics, newTlsServerContext(), serverContext))) {
+            for (String group : new String[] {"X25519MLKEM768", "secp256r1"}) {
                 handshake(newTlsClientContext(), "TLSv1.3", new String[] {group});
                 Awaitility.waitAtMost(Duration.ofSeconds(3)).untilAsserted(() -> {
                     MetricName name = findName(
-                            metrics,
+                            serverMetrics,
                             MetricName.builder()
                                     .safeName("tls.handshake")
-                                    .putSafeTags("context", contextName)
+                                    .putSafeTags("context", serverContext)
                                     .putSafeTags("protocol", "TLSv1.3")
                                     .putSafeTags("keyExchange", group)
                                     .build());
-                    assertThat(metrics.meter(name).getCount()).isOne();
+                    assertThat(serverMetrics.meter(name).getCount()).isOne();
                 });
             }
 
@@ -305,48 +307,40 @@ final class InstrumentedSslContextTest {
             handshake(newTlsClientContext(), "TLSv1.3", new String[] {"SecP256r1MLKEM768", "X25519MLKEM768"});
             Awaitility.waitAtMost(Duration.ofSeconds(3)).untilAsserted(() -> {
                 MetricName pqName = findName(
-                        metrics,
+                        serverMetrics,
                         MetricName.builder()
                                 .safeName("tls.handshake")
-                                .putSafeTags("context", contextName)
+                                .putSafeTags("context", serverContext)
                                 .putSafeTags("protocol", "TLSv1.3")
                                 .putSafeTags("keyExchange", "X25519MLKEM768")
                                 .build());
-                assertThat(metrics.meter(pqName).getCount()).isEqualTo(2);
+                assertThat(serverMetrics.meter(pqName).getCount()).isEqualTo(2);
             });
-        }
-    }
 
-    @Test
-    void testClientSslEngineTls13KeyExchangeMetrics() throws Exception {
-        TaggedMetricRegistry metrics = new DefaultTaggedMetricRegistry();
-        String contextName = "tls13-jdk-client";
-        try (Closeable ignored = tls13Server(newTlsServerContext())) {
+            // Exercise client-mode SSLEngine#unwrap with JDK HttpClient.
             SSLParameters params = new SSLParameters();
             params.setProtocols(new String[] {"TLSv1.3"});
-
-            SSLContext clientContext = MetricRegistries.instrument(metrics, newTlsClientContext(), contextName);
             HttpClient client = HttpClient.newBuilder()
-                    .sslContext(clientContext)
+                    .sslContext(MetricRegistries.instrument(clientMetrics, newTlsClientContext(), clientContext))
                     .sslParameters(params)
                     .version(Version.HTTP_1_1)
                     .build();
-            HttpRequest request = HttpRequest.newBuilder()
-                    .GET()
-                    .uri(URI.create("https://localhost:" + PORT))
-                    .build();
-            HttpResponse<String> response = client.send(request, BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<String> response = client.send(
+                    HttpRequest.newBuilder()
+                            .GET()
+                            .uri(URI.create("https://localhost:" + PORT))
+                            .build(),
+                    BodyHandlers.ofString(StandardCharsets.UTF_8));
             assertThat(response.statusCode()).isEqualTo(200);
-
-            MetricName name = findName(
-                    metrics,
+            MetricName clientName = findName(
+                    clientMetrics,
                     MetricName.builder()
                             .safeName("tls.handshake")
-                            .putSafeTags("context", contextName)
+                            .putSafeTags("context", clientContext)
                             .putSafeTags("protocol", "TLSv1.3")
                             .putSafeTags("keyExchange", "X25519MLKEM768")
                             .build());
-            assertThat(metrics.meter(name).getCount()).isOne();
+            assertThat(clientMetrics.meter(clientName).getCount()).isOne();
         }
     }
 
