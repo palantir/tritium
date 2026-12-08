@@ -38,6 +38,7 @@ import java.net.http.HttpClient.Version;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandlers;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
@@ -49,6 +50,9 @@ import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLEngineResult;
+import javax.net.ssl.SSLEngineResult.HandshakeStatus;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
@@ -147,7 +151,7 @@ final class InstrumentedSslContextTest {
                         .putSafeTags("cipher", ENABLED_CIPHER)
                         .putSafeTags("protocol", ENABLED_PROTOCOL)
                         .build());
-        assertThat(name.safeTags().get("keyExchange")).isIn("x25519", "secp256r1");
+        assertThat(name.safeTags().get("keyExchange")).isEqualTo("x25519");
         assertThat(metrics.getMetrics()).containsOnlyKeys(name);
         assertThat(metrics.meter(name).getCount()).isOne();
     }
@@ -270,7 +274,7 @@ final class InstrumentedSslContextTest {
                         .putSafeTags("cipher", ENABLED_CIPHER)
                         .putSafeTags("protocol", ENABLED_PROTOCOL)
                         .build());
-        assertThat(name.safeTags().get("keyExchange")).isIn("x25519", "secp256r1");
+        assertThat(name.safeTags().get("keyExchange")).isEqualTo("x25519");
         assertThat(metrics.getMetrics()).containsOnlyKeys(name);
         assertThat(metrics.meter(name).getCount()).isOne();
     }
@@ -380,6 +384,41 @@ final class InstrumentedSslContextTest {
     }
 
     @Test
+    void testServerSslEngineBeginHandshakeDuringInitialHandshakeKeepsKeyExchange() throws Exception {
+        TaggedMetricRegistry metrics = new DefaultTaggedMetricRegistry();
+        String contextName = "engine-server";
+        SSLEngine server = MetricRegistries.instrument(metrics, newTlsServerContext(), contextName)
+                .createSSLEngine();
+        server.setUseClientMode(false);
+        SSLEngine client = newTlsClientContext().createSSLEngine();
+        client.setUseClientMode(true);
+        SSLParameters params = client.getSSLParameters();
+        params.setProtocols(new String[] {"TLSv1.3"});
+        setNamedGroups(params, new String[] {"x25519"});
+        client.setSSLParameters(params);
+
+        ByteBuffer clientToServer = ByteBuffer.allocate(64 * 1024);
+        ByteBuffer serverToClient = ByteBuffer.allocate(64 * 1024);
+        client.beginHandshake();
+        wrapAll(client, clientToServer); // ClientHello
+        unwrapAll(server, clientToServer);
+        wrapAll(server, serverToClient); // ServerHello through the server Finished
+        // The handshake is still in progress, so this must not discard the key exchange read from the ServerHello.
+        server.beginHandshake();
+        completeHandshake(client, server, clientToServer, serverToClient);
+
+        MetricName name = findName(
+                metrics,
+                MetricName.builder()
+                        .safeName("tls.handshake")
+                        .putSafeTags("context", contextName)
+                        .putSafeTags("protocol", "TLSv1.3")
+                        .putSafeTags("keyExchange", "x25519")
+                        .build());
+        assertThat(metrics.meter(name).getCount()).isOne();
+    }
+
+    @Test
     void testSslEngineUnwrapNotInstrumented() throws IOException, GeneralSecurityException {
         SSLEngine engine = newServerContext().createSSLEngine();
         assertThat(MetricRegistries.unwrap(engine)).isSameAs(engine);
@@ -460,6 +499,53 @@ final class InstrumentedSslContextTest {
             socket.setSSLParameters(params);
             socket.startHandshake();
             assertThat(socket.getSession().getProtocol()).isEqualTo(protocol);
+        }
+    }
+
+    /** Shuttles handshake records between two in-memory engines until neither has anything left to send. */
+    private static void completeHandshake(
+            SSLEngine client, SSLEngine server, ByteBuffer clientToServer, ByteBuffer serverToClient)
+            throws SSLException {
+        for (int round = 0; round < 10; round++) {
+            unwrapAll(client, serverToClient);
+            wrapAll(client, clientToServer);
+            unwrapAll(server, clientToServer);
+            wrapAll(server, serverToClient);
+            if (client.getHandshakeStatus() == HandshakeStatus.NOT_HANDSHAKING
+                    && server.getHandshakeStatus() == HandshakeStatus.NOT_HANDSHAKING
+                    && clientToServer.position() == 0
+                    && serverToClient.position() == 0) {
+                return;
+            }
+        }
+        throw new AssertionError("Handshake did not complete");
+    }
+
+    private static void wrapAll(SSLEngine engine, ByteBuffer network) throws SSLException {
+        while (engine.getHandshakeStatus() == HandshakeStatus.NEED_WRAP) {
+            SSLEngineResult result = engine.wrap(ByteBuffer.allocate(0), network);
+            assertThat(result.getStatus()).as("wrap %s", result).isEqualTo(SSLEngineResult.Status.OK);
+            runDelegatedTasks(engine);
+        }
+    }
+
+    private static void unwrapAll(SSLEngine engine, ByteBuffer network) throws SSLException {
+        network.flip();
+        ByteBuffer application = ByteBuffer.allocate(64 * 1024);
+        while (network.hasRemaining() && engine.getHandshakeStatus() != HandshakeStatus.NEED_WRAP) {
+            SSLEngineResult result = engine.unwrap(network, application);
+            runDelegatedTasks(engine);
+            if (result.bytesConsumed() == 0) {
+                break;
+            }
+        }
+        network.compact();
+    }
+
+    private static void runDelegatedTasks(SSLEngine engine) {
+        Runnable task;
+        while ((task = engine.getDelegatedTask()) != null) {
+            task.run();
         }
     }
 

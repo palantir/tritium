@@ -219,13 +219,9 @@ final class InstrumentedSslEngine extends SSLEngine {
     @Override
     public void beginHandshake() throws SSLException {
         engine.beginHandshake();
-        if (inspector != null) {
-            if (completedInitialHandshake.get()) {
-                // Subsequent handshakes (e.g. TLS 1.2 renegotiation) are encrypted under the established session keys.
-                inspector.markUninspectable();
-            } else {
-                inspector.reset();
-            }
+        if (inspector != null && completedInitialHandshake.get()) {
+            // Subsequent handshakes (e.g. TLS 1.2 renegotiation) are encrypted under the established session keys.
+            inspector.markUninspectable();
         }
         handshaking.set(true);
     }

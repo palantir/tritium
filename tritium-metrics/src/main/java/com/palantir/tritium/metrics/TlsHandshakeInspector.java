@@ -157,7 +157,9 @@ final class TlsHandshakeInspector {
         try {
             return MethodHandles.publicLookup()
                     .findVirtual(ExtendedSSLSession.class, "getNamedGroup", MethodType.methodType(String.class));
-        } catch (NoSuchMethodException | IllegalAccessException _e) {
+        } catch (Throwable _e) {
+            // This runs during class initialization, where any failure (not only the missing method before JDK 28)
+            // would leave the class unloadable and break every instrumented SSLEngine. Fall back to inspection.
             return null;
         }
     }
