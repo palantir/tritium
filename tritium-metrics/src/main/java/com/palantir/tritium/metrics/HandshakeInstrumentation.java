@@ -20,6 +20,7 @@ import com.palantir.logsafe.SafeArg;
 import com.palantir.logsafe.logger.SafeLogger;
 import com.palantir.logsafe.logger.SafeLoggerFactory;
 import com.palantir.tritium.event.InstrumentationProperties;
+import javax.net.ssl.SSLSession;
 
 /**
  * Utility class to record handshake metrics. This class exists to allow a single logger to configure handshake logging
@@ -30,7 +31,12 @@ final class HandshakeInstrumentation {
     private static final SafeLogger log = SafeLoggerFactory.get(HandshakeInstrumentation.class);
 
     static void record(
-            TlsMetrics metrics, String contextName, String cipherSuite, String protocol, String keyExchange) {
+            TlsMetrics metrics,
+            String contextName,
+            SSLSession session,
+            String cipherSuite,
+            String protocol,
+            String keyExchange) {
         metrics.handshake()
                 .context(contextName)
                 .cipher(cipherSuite)
@@ -46,6 +52,7 @@ final class HandshakeInstrumentation {
                     SafeArg.of("protocol", protocol),
                     SafeArg.of("keyExchange", keyExchange));
         }
+        NonPostQuantumHandshake.maybeLog(contextName, session, cipherSuite, protocol, keyExchange);
     }
 
     /**

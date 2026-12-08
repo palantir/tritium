@@ -122,7 +122,7 @@ final class InstrumentedSslSocketFactory extends SSLSocketFactory {
             String cipherSuite = event.getCipherSuite();
             String protocol = session.getProtocol();
             String keyExchange = TlsHandshakeInspector.resolveFromSession(session, protocol, cipherSuite);
-            HandshakeInstrumentation.record(metrics, name, cipherSuite, protocol, keyExchange);
+            HandshakeInstrumentation.record(metrics, name, session, cipherSuite, protocol, keyExchange);
         };
     }
 }

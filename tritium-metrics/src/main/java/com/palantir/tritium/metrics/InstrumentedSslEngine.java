@@ -358,7 +358,7 @@ final class InstrumentedSslEngine extends SSLEngine {
                     String keyExchange = inspector != null
                             ? inspector.resolveKeyExchange(cipherSuite)
                             : TlsHandshakeInspector.resolveFromSession(session, protocol, cipherSuite);
-                    HandshakeInstrumentation.record(metrics, name, cipherSuite, protocol, keyExchange);
+                    HandshakeInstrumentation.record(metrics, name, session, cipherSuite, protocol, keyExchange);
                 }
             } catch (RuntimeException e) {
                 log.warn("Failed to record handshake metrics", e);

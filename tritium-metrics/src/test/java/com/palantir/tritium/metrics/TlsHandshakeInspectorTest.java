@@ -25,8 +25,12 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.nio.ByteBuffer;
+import java.security.Principal;
 import java.util.Arrays;
+import java.util.List;
 import javax.net.ssl.ExtendedSSLSession;
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -261,6 +265,51 @@ final class TlsHandshakeInspectorTest {
 
     abstract static class FakeJdk28Session extends ExtendedSSLSession {
         public abstract @Nullable String getNamedGroup();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "TLSv1.3, X25519MLKEM768, true",
+        "TLSv1.3, SecP256r1MLKEM768, true",
+        "TLSv1.3, SecP384r1MLKEM1024, true",
+        "TLSv1.3, MLKEM512, true",
+        "TLSv1.3, MLKEM768, true",
+        "TLSv1.3, MLKEM1024, true",
+        "TLSv1.3, x25519, false",
+        "TLSv1.3, secp256r1, false",
+        "TLSv1.3, psk, false",
+        "TLSv1.3, unknown, false",
+        "TLSv1.2, X25519MLKEM768, false",
+        "TLSv1.2, secp256r1, false",
+        "TLSv1.2, resumed, false",
+        "TLSv1.2, rsa, false"
+    })
+    void classifiesTls13PostQuantumHandshakes(String protocol, String keyExchange, boolean expected) {
+        assertThat(NonPostQuantumHandshake.isTls13PostQuantum(protocol, keyExchange))
+                .isEqualTo(expected);
+    }
+
+    @Test
+    void extractsUnsafePeerMetadataForNonPostQuantumLogging() throws Exception {
+        ExtendedSSLSession session = mock(ExtendedSSLSession.class);
+        Principal principal = () -> "CN=legacy-client";
+        when(session.getPeerPrincipal()).thenReturn(principal);
+        when(session.getRequestedServerNames()).thenReturn(List.of(new SNIHostName("example.internal")));
+        when(session.getPeerHost()).thenReturn("10.0.0.1");
+        when(session.getPeerPort()).thenReturn(54321);
+
+        assertThat(NonPostQuantumHandshake.getPeerPrincipalName(session)).isEqualTo("CN=legacy-client");
+        assertThat(NonPostQuantumHandshake.getRequestedServerNames(session)).containsExactly("example.internal");
+
+        NonPostQuantumHandshake.maybeLog(
+                "server", session, "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", "TLSv1.2", "secp256r1");
+
+        SSLSession unverifiedSession = mock(SSLSession.class);
+        when(unverifiedSession.getPeerPrincipal()).thenThrow(new SSLPeerUnverifiedException("unverified"));
+        assertThat(NonPostQuantumHandshake.getPeerPrincipalName(unverifiedSession))
+                .isNull();
+        assertThat(NonPostQuantumHandshake.getRequestedServerNames(unverifiedSession))
+                .isEmpty();
     }
 
     private static byte[] tlsRecord(int contentType, byte[] payload) {

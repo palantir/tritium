@@ -108,6 +108,10 @@ final class TlsHandshakeInspector {
         return SESSION_GET_NAMED_GROUP != null;
     }
 
+    static boolean isPostQuantumKeyExchange(@Nullable String keyExchange) {
+        return keyExchange != null && keyExchange.contains("MLKEM");
+    }
+
     static String resolveFromSession(SSLSession session, @Nullable String protocol, @Nullable String cipherSuite) {
         return resolveFromSession(session, protocol, cipherSuite, SESSION_GET_NAMED_GROUP);
     }
