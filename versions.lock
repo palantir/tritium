@@ -26,19 +26,19 @@ com.palantir.javapoet:javapoet:0.23.0 (3 constraints: 2b27b61e)
 
 com.palantir.jvm.diagnostics:jvm-diagnostics:0.20.0 (1 constraints: 3405273b)
 
-com.palantir.safe-logging:logger:3.22.0 (3 constraints: 27259e40)
+com.palantir.safe-logging:logger:3.22.0 (3 constraints: 2825a140)
 
 com.palantir.safe-logging:logger-slf4j:3.22.0 (1 constraints: 320e9150)
 
 com.palantir.safe-logging:logger-spi:3.22.0 (2 constraints: 731e78b0)
 
-com.palantir.safe-logging:preconditions:3.22.0 (4 constraints: 8239e62b)
+com.palantir.safe-logging:preconditions:3.22.0 (4 constraints: 8339e92b)
 
-com.palantir.safe-logging:safe-logging:3.22.0 (7 constraints: 8f688ea5)
+com.palantir.safe-logging:safe-logging:3.22.0 (7 constraints: 906891a5)
 
-com.palantir.tracing:tracing:6.43.0 (1 constraints: 3f055c3b)
+com.palantir.tracing:tracing:6.44.0 (1 constraints: 40055f3b)
 
-com.palantir.tracing:tracing-api:6.43.0 (2 constraints: 1312cb18)
+com.palantir.tracing:tracing-api:6.44.0 (2 constraints: 1512f718)
 
 com.squareup:javapoet:1.13.0 (1 constraints: f50b65f7)
 
