@@ -24,7 +24,7 @@ com.palantir.goethe:goethe:0.32.0 (1 constraints: 011645da)
 
 com.palantir.javapoet:javapoet:0.23.0 (3 constraints: 2b27b61e)
 
-com.palantir.jvm.diagnostics:jvm-diagnostics:0.20.0 (1 constraints: 3405273b)
+com.palantir.jvm.diagnostics:jvm-diagnostics:0.21.0 (1 constraints: 35052a3b)
 
 com.palantir.safe-logging:logger:3.22.0 (3 constraints: 2825a140)
 
