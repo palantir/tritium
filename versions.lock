@@ -18,11 +18,11 @@ com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava (1 c
 
 com.google.j2objc:j2objc-annotations:3.1 (1 constraints: b809f1a0)
 
-com.palantir.delegate.processors:delegate-processor:2.14.0 (1 constraints: 39053b3b)
+com.palantir.delegate.processors:delegate-processor:2.15.0 (1 constraints: 3a053e3b)
 
-com.palantir.goethe:goethe:0.31.0 (1 constraints: 001642da)
+com.palantir.goethe:goethe:0.32.0 (1 constraints: 011645da)
 
-com.palantir.javapoet:javapoet:0.23.0 (3 constraints: 29278c1e)
+com.palantir.javapoet:javapoet:0.23.0 (3 constraints: 2b27b61e)
 
 com.palantir.jvm.diagnostics:jvm-diagnostics:0.20.0 (1 constraints: 3405273b)
 
