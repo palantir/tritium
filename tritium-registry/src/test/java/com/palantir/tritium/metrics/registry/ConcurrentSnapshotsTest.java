@@ -33,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -102,7 +103,7 @@ class ConcurrentSnapshotsTest {
         int trials = 200;
         int writers = 4;
         List<String> inconsistent = new ArrayList<>();
-        AtomicInteger thrown = new AtomicInteger();
+        Thrown thrown = new Thrown();
         ExecutorService executor = Executors.newFixedThreadPool(writers + snapshotters);
         try {
             for (int trial = 0; trial < trials; trial++) {
@@ -134,12 +135,12 @@ class ConcurrentSnapshotsTest {
         } finally {
             executor.shutdownNow();
         }
-        assertThat(thrown).hasValue(0);
+        thrown.assertNone();
         assertThat(inconsistent).isEmpty();
     }
 
     /** 5,000 updates, occasionally jumping the clock far enough that held samples become negligible. */
-    private static Void write(CyclicBarrier start, AtomicClock clock, Reservoir reservoir, AtomicInteger thrown)
+    private static Void write(CyclicBarrier start, AtomicClock clock, Reservoir reservoir, Thrown thrown)
             throws Exception {
         start.await();
         ThreadLocalRandom random = ThreadLocalRandom.current();
@@ -150,20 +151,20 @@ class ConcurrentSnapshotsTest {
             try {
                 reservoir.update(random.nextLong(1_000_000));
             } catch (RuntimeException e) {
-                thrown.incrementAndGet();
+                thrown.add(e);
             }
         }
         return null;
     }
 
-    private static Void snapshotWhile(
-            AtomicBoolean writing, CyclicBarrier start, Reservoir reservoir, AtomicInteger thrown) throws Exception {
+    private static Void snapshotWhile(AtomicBoolean writing, CyclicBarrier start, Reservoir reservoir, Thrown thrown)
+            throws Exception {
         start.await();
         while (writing.get()) {
             try {
                 reservoir.getSnapshot();
             } catch (RuntimeException e) {
-                thrown.incrementAndGet();
+                thrown.add(e);
             }
         }
         return null;
@@ -199,6 +200,24 @@ class ConcurrentSnapshotsTest {
         }
         for (Future<?> future : futures) {
             future.get(1, TimeUnit.MINUTES);
+        }
+    }
+
+    /** Counts exceptions from writers and snapshotters, keeping the first so a failure shows its stack trace. */
+    private static final class Thrown {
+        private final AtomicInteger count = new AtomicInteger();
+        private final AtomicReference<RuntimeException> first = new AtomicReference<>();
+
+        void add(RuntimeException exception) {
+            count.incrementAndGet();
+            first.compareAndSet(null, exception);
+        }
+
+        void assertNone() {
+            RuntimeException exception = first.get();
+            if (exception != null) {
+                throw new AssertionError(count.get() + " updates or snapshots threw", exception);
+            }
         }
     }
 

@@ -155,7 +155,7 @@ class DecayingReservoirCompatibilityTest {
             }
         }
         assertThat(reports).isGreaterThan(100);
-        // guard against the comparison passing vacuously: every scenario but the constant-rate busy one evicts
+        // guard against the comparison passing vacuously: every scenario evicts at some point
         assertThat(evicting).as("reports where tritium had evicted something").isGreaterThan(0);
     }
 

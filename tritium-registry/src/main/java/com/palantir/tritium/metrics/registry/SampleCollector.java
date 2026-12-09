@@ -110,7 +110,10 @@ abstract class SampleCollector<S> implements BiConsumer<Double, S> {
         return NegligibleSamples.evictionThreshold(weights, size, minWeight, maxWeight, totalWeight, evicted);
     }
 
-    /** Drops samples weighing less than {@code threshold}, keeping the rest in order, and returns the removed weight. */
+    /**
+     * Drops samples weighing less than {@code threshold}, keeping the rest in order, and returns the removed weight.
+     * Only the values and their range are updated, so {@link #evictionThreshold} can't be called afterwards.
+     */
     final double retainAtLeast(double threshold) {
         double removedWeight = 0;
         int kept = 0;

@@ -35,6 +35,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -627,6 +628,46 @@ class LockFreeExponentiallyDecayingReservoirWithExemplarsTest {
 
         // No exemplars should be returned since the provider didn't return non-null metadata
         assertThat(reservoir.getSnapshot()).isNotInstanceOf(ExemplarsCapture.class);
+    }
+
+    @Test
+    public void evictionKeepsEachRetainedSampleWithItsExemplar() {
+        ManualClock clock = new ManualClock();
+        AtomicReference<Integer> nextMetadata = new AtomicReference<>();
+        ExemplarMetadataProvider<Integer> provider = nextMetadata::get;
+        Reservoir reservoir = LockFreeExponentiallyDecayingReservoirWithExemplars.builder()
+                .size(1000)
+                .alpha(.015)
+                .clock(clock)
+                .exemplarProvider(provider)
+                .build();
+
+        // Each sample's metadata is its value, for even values only. The old samples come first in iteration order,
+        // so evicting them moves every retained sample, and its metadata or lack of it, to an earlier index.
+        for (int value = 0; value < 50; value++) {
+            nextMetadata.set(value % 2 == 0 ? value : null);
+            reservoir.update(value);
+        }
+        clock.addSeconds(25 * 60);
+        List<Long> evenFresh = new ArrayList<>();
+        for (int value = 100; value < 150; value++) {
+            nextMetadata.set(value % 2 == 0 ? value : null);
+            reservoir.update(value);
+            if (value % 2 == 0) {
+                evenFresh.add((long) value);
+            }
+        }
+
+        for (int i = 0; i < 2; i++) {
+            Snapshot snapshot = reservoir.getSnapshot();
+            assertThat(snapshot.size()).isEqualTo(50);
+            assertThat(snapshot.getMin()).isEqualTo(100);
+            List<LongExemplar<Integer>> exemplars = ((ExemplarsCapture) snapshot).getSamples(provider);
+            assertThat(exemplars)
+                    .allSatisfy(exemplar -> assertThat(exemplar.value()).isEqualTo((long) exemplar.metadata()));
+            assertThat(exemplars).extracting(LongExemplar::value).containsExactlyInAnyOrderElementsOf(evenFresh);
+        }
+        assertThat(reservoir.size()).isEqualTo(50);
     }
 
     private static void testShortPeriodShouldNotRescale(long startTimeNanos) {

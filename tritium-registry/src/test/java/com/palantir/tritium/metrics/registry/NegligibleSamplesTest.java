@@ -71,6 +71,28 @@ class NegligibleSamplesTest {
         assertThat(threshold(weights, BUDGET * total * 2)).isZero();
     }
 
+    @Test
+    void neverSplitsEqualWeights() {
+        // the 1 and one 5 would fit a budget of 8, but a strict cutoff can't take one 5 without the others
+        double[] weights = {5, 1e9, 1, 5, 5};
+        assertThat(threshold(weights, evictedLeaving(weights, 8))).isEqualTo(5);
+        assertThat(evicted(weights, evictedLeaving(weights, 8))).isEqualTo(1);
+        // nor the lightest group, which leaves nothing to evict
+        double[] tied = {2, 1e9, 2, 2};
+        assertThat(threshold(tied, evictedLeaving(tied, 5))).isZero();
+    }
+
+    @Test
+    void evictsNothingOnceWeightsOverflow() {
+        // a negligible burst that the budget must keep, as in keepsAnOldBurstThatStillCarriesWeight
+        double[] weights = new double[1028];
+        Arrays.fill(weights, 1);
+        weights[1027] = 7e7;
+        assertThat(threshold(weights, Double.NaN)).isZero();
+        assertThat(threshold(weights, Double.POSITIVE_INFINITY)).isZero();
+        assertThat(threshold(new double[] {1, Double.POSITIVE_INFINITY}, 0)).isZero();
+    }
+
     private static double threshold(double[] weights, double evicted) {
         double min = Arrays.stream(weights).min().orElseThrow();
         double max = Arrays.stream(weights).max().orElseThrow();
@@ -81,5 +103,11 @@ class NegligibleSamplesTest {
     private static double evicted(double[] weights, double evicted) {
         double threshold = threshold(weights, evicted);
         return Arrays.stream(weights).filter(weight -> weight < threshold).sum();
+    }
+
+    /** The weight already evicted that leaves about {@code budget} for these weights. */
+    private static double evictedLeaving(double[] weights, double budget) {
+        double total = Arrays.stream(weights).sum();
+        return (BUDGET * total - budget) / (1 - BUDGET);
     }
 }

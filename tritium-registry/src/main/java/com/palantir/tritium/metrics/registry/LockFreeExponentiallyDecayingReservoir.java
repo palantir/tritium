@@ -110,12 +110,16 @@ public final class LockFreeExponentiallyDecayingReservoir implements Reservoir {
             long durationNanos = newTick - startTick;
             double scalingFactor = Math.exp(-alphaNanos * durationNanos);
             int newCount = 0;
+            double evictedWeight = 0;
             ConcurrentSkipListMap<Double, WeightedSample> newValues = new ConcurrentSkipListMap<>();
             if (Double.compare(scalingFactor, 0) != 0) {
                 RescalingConsumer consumer = new RescalingConsumer(scalingFactor, newValues);
                 samples.forEach(consumer);
                 // make sure the counter is in sync with the number of stored samples.
                 newCount = consumer.count;
+                // Read the budget after copying the map. An eviction that lands during the copy is charged in full,
+                // even for samples the copy kept, which only tightens the cap.
+                evictedWeight = samples.evictedWeight() * scalingFactor;
             }
             // It's possible that more values were added while the map was scanned, those with the
             // minimum priorities are removed.
@@ -123,12 +127,11 @@ public final class LockFreeExponentiallyDecayingReservoir implements Reservoir {
                 Preconditions.checkNotNull(newValues.pollFirstEntry(), "Expected an entry");
                 newCount--;
             }
-            // Read the budget after copying the map, including any eviction whose removals the copy saw.
             return new State(
                     alphaNanos,
                     size,
                     newTick,
-                    new DecayingReservoirSamples<>(size, newValues, newCount, samples.evictedWeight() * scalingFactor));
+                    new DecayingReservoirSamples<>(size, newValues, newCount, evictedWeight));
         }
 
         private double weight(long durationNanos) {

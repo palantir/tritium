@@ -142,7 +142,8 @@ final class DecayingReservoirSamples<S> {
 
     /**
      * Any caller can finish the batch before using the freed slots. The conditional removals are idempotent,
-     * including when a delayed helper encounters a new sample at a reused priority.
+     * including when a delayed helper encounters a new sample at a reused priority. That relies on samples using
+     * identity equality, as {@code WeightedSample} and {@code WeightedSampleWithExemplar} do.
      */
     private final class Eviction implements Phase {
         private final List<Map.Entry<Double, S>> removals;
@@ -156,6 +157,10 @@ final class DecayingReservoirSamples<S> {
         @Override
         public Slots finish() {
             for (Map.Entry<Double, S> entry : removals) {
+                if (current.get() != this) {
+                    // Another thread finished the batch: the phase only moves on once every removal is done.
+                    return retained;
+                }
                 values.remove(entry.getKey(), entry.getValue());
             }
             current.compareAndSet(this, retained);

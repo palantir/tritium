@@ -22,7 +22,7 @@ import java.util.Arrays;
  * Removes samples from an exponentially decaying reservoir whose weight is negligible next to its newest sample.
  *
  * <p>Without this, a sample only leaves the reservoir when the reservoir is full or when its weight underflows to
- * zero on a rescale, which takes about 15 hours with the default alpha of 0.015. A reservoir updated once a minute
+ * zero on a rescale, which takes about 14 hours with the default alpha of 0.015. A reservoir updated once a minute
  * therefore holds about 900 samples even though only the last few minutes of them influence its quantiles.
  *
  * <p>Samples weighing less than {@link #RELATIVE_WEIGHT_THRESHOLD} of the newest sample (about 20 minutes older with
@@ -57,24 +57,18 @@ final class NegligibleSamples {
             double[] weights, int size, double minWeight, double maxWeight, double totalWeight, double evicted) {
         double threshold = maxWeight * RELATIVE_WEIGHT_THRESHOLD;
         double budget = EVICTED_WEIGHT_BUDGET * (totalWeight + evicted) - evicted;
-        if (minWeight >= threshold || budget <= 0 || minWeight > budget) {
+        // A non-finite budget means the weights overflowed, which takes a much larger alpha or rescale threshold than
+        // the defaults. Evict nothing rather than let NaN or infinity slip past the comparisons.
+        if (!Double.isFinite(budget) || budget <= 0 || minWeight >= threshold || minWeight > budget) {
             return 0;
         }
         int candidates = 0;
         double candidateWeight = 0;
-        double lightestGroupWeight = 0;
         for (int i = 0; i < size; i++) {
             double weight = weights[i];
             if (weight < threshold) {
                 candidates++;
                 candidateWeight += weight;
-                if (weight == minWeight) {
-                    lightestGroupWeight += weight;
-                    if (lightestGroupWeight > budget) {
-                        // A strict weight cutoff must keep or remove the entire group.
-                        return 0;
-                    }
-                }
             }
         }
         if (candidateWeight <= budget) {
@@ -96,8 +90,9 @@ final class NegligibleSamples {
         double removed = 0;
         for (int i = 0; i < lightest.length; i++) {
             if (removed + lightest[i] > budget) {
-                // everything strictly lighter than this one fits
-                return i == 0 ? 0 : lightest[i];
+                // Everything strictly lighter than this one fits. A strict cutoff can't split a group of equal
+                // weights, so if this one ties with the lightest, nothing can go.
+                return lightest[i] == lightest[0] ? 0 : lightest[i];
             }
             removed += lightest[i];
         }
