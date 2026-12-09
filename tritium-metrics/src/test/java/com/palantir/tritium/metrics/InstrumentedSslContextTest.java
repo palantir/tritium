@@ -27,6 +27,8 @@ import com.palantir.tritium.metrics.registry.MetricName;
 import com.palantir.tritium.metrics.registry.TaggedMetricRegistry;
 import io.undertow.Undertow;
 import io.undertow.UndertowOptions;
+import io.undertow.protocols.ssl.SNIContextMatcher;
+import io.undertow.protocols.ssl.SNISSLContext;
 import io.undertow.server.handlers.ResponseCodeHandler;
 import java.io.Closeable;
 import java.io.IOException;
@@ -438,12 +440,7 @@ final class InstrumentedSslContextTest {
         server.beginHandshake();
         completeHandshake(client, server, clientToServer, serverToClient);
 
-        long handshakes = metrics.getMetrics().entrySet().stream()
-                .filter(entry -> entry.getKey().safeName().equals("tls.handshake")
-                        && contextName.equals(entry.getKey().safeTags().get("context")))
-                .mapToLong(entry -> ((Meter) entry.getValue()).getCount())
-                .sum();
-        assertThat(handshakes).isOne();
+        assertThat(handshakeCount(metrics, contextName, null)).isOne();
     }
 
     @Test
@@ -464,32 +461,53 @@ final class InstrumentedSslContextTest {
         ByteBuffer serverToClient = ByteBuffer.allocate(64 * 1024);
         client.beginHandshake();
         completeHandshake(client, server, clientToServer, serverToClient);
-        // Server-initiated TLS 1.2 renegotiation: the second handshake's records are encrypted.
+        // Renegotiate with a different group so a stale key exchange from the first handshake can't pass. The second
+        // handshake's records are encrypted, so before JDK 28 it is unknown; with getNamedGroup() it is read from the
+        // session.
+        SSLParameters renegotiationParams = client.getSSLParameters();
+        setNamedGroups(renegotiationParams, new String[] {"secp256r1"});
+        client.setSSLParameters(renegotiationParams);
         server.beginHandshake();
         completeHandshake(client, server, clientToServer, serverToClient);
 
         boolean hasSessionApi = TlsHandshakeInspector.sessionGetNamedGroupHandle() != null;
-        MetricName initial = findName(
-                metrics,
-                MetricName.builder()
-                        .safeName("tls.handshake")
-                        .putSafeTags("context", contextName)
-                        .putSafeTags("protocol", "TLSv1.2")
-                        .putSafeTags("keyExchange", "x25519")
-                        .build());
-        // Before JDK 28 the renegotiated key exchange is unknown; with getNamedGroup() it is read from the session.
-        assertThat(metrics.meter(initial).getCount()).isEqualTo(hasSessionApi ? 2 : 1);
-        if (!hasSessionApi) {
-            MetricName renegotiated = findName(
-                    metrics,
-                    MetricName.builder()
-                            .safeName("tls.handshake")
-                            .putSafeTags("context", contextName)
-                            .putSafeTags("protocol", "TLSv1.2")
-                            .putSafeTags("keyExchange", "unknown")
-                            .build());
-            assertThat(metrics.meter(renegotiated).getCount()).isOne();
-        }
+        assertThat(handshakeCount(metrics, contextName, "x25519")).isOne();
+        assertThat(handshakeCount(metrics, contextName, hasSessionApi ? "secp256r1" : "unknown"))
+                .isOne();
+    }
+
+    @Test
+    void testInstrumentedSniEngineBeginHandshakeBeforeClientHello() throws Exception {
+        // Undertow's SNI engine has no session until it has read the ClientHello.
+        TaggedMetricRegistry metrics = new DefaultTaggedMetricRegistry();
+        String contextName = "engine-sni";
+        SSLContext sniContext = new SNISSLContext(new SNIContextMatcher.Builder()
+                .setDefaultContext(newTlsServerContext())
+                .build());
+        SSLEngine server =
+                MetricRegistries.instrument(metrics, sniContext, contextName).createSSLEngine();
+        server.setUseClientMode(false);
+        SSLEngine client = newTlsClientContext().createSSLEngine("localhost", PORT);
+        client.setUseClientMode(true);
+
+        ByteBuffer clientToServer = ByteBuffer.allocate(64 * 1024);
+        ByteBuffer serverToClient = ByteBuffer.allocate(64 * 1024);
+        server.beginHandshake();
+        client.beginHandshake();
+        completeHandshake(client, server, clientToServer, serverToClient);
+
+        assertThat(handshakeCount(metrics, contextName, null)).isOne();
+    }
+
+    /** Sums {@code tls.handshake} for a context, optionally restricted to one key exchange. */
+    private static long handshakeCount(TaggedMetricRegistry metrics, String contextName, @Nullable String keyExchange) {
+        return metrics.getMetrics().entrySet().stream()
+                .filter(entry -> entry.getKey().safeName().equals("tls.handshake")
+                        && contextName.equals(entry.getKey().safeTags().get("context"))
+                        && (keyExchange == null
+                                || keyExchange.equals(entry.getKey().safeTags().get("keyExchange"))))
+                .mapToLong(entry -> ((Meter) entry.getValue()).getCount())
+                .sum();
     }
 
     @Test

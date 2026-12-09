@@ -22,7 +22,7 @@ import java.lang.invoke.MethodHandle;
 import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import javax.net.ssl.SSLEngine;
@@ -36,7 +36,13 @@ final class InstrumentedSslEngine extends SSLEngine {
 
     private static final SafeLogger log = SafeLoggerFactory.get(InstrumentedSslEngine.class);
     private static final int MAX_UNWRAP_SNAPSHOT_BYTES = 64 * 1024;
-    private static final String TLS_1_3 = "TLSv1.3";
+
+    // Handshake counting states. A FINISHED result is only counted in HANDSHAKING. 'beginHandshake' moves IDLE back to
+    // HANDSHAKING for TLS 1.2 renegotiation. TLS 1.3 sessions settle in KEY_UPDATES_ONLY because 'beginHandshake' on an
+    // established TLS 1.3 session only sends a KeyUpdate, which rotates traffic keys without a new handshake.
+    private static final int HANDSHAKING = 0;
+    private static final int IDLE = 1;
+    private static final int KEY_UPDATES_ONLY = 2;
 
     enum SessionApiSupport {
         UNKNOWN,
@@ -52,9 +58,7 @@ final class InstrumentedSslEngine extends SSLEngine {
                 }
             };
 
-    // n.b. This value is set using 'beginHandshake' for TLS 1.2 renegotiation. We instrument both because ciphers may
-    // change.
-    private final AtomicBoolean handshaking = new AtomicBoolean(true);
+    private final AtomicInteger handshakeState = new AtomicInteger(HANDSHAKING);
     private final @Nullable MethodHandle getNamedGroupHandle;
     private final AtomicReference<SessionApiSupport> sessionApiSupport;
     // False once this SSLEngine provider class is confirmed to implement ExtendedSSLSession.getNamedGroup(). Checked
@@ -260,13 +264,8 @@ final class InstrumentedSslEngine extends SSLEngine {
 
     @Override
     public void beginHandshake() throws SSLException {
-        // On an established TLS 1.3 session this sends a KeyUpdate, which rotates traffic keys without a new
-        // handshake, so it must not be counted. TLS 1.2 renegotiation is a real handshake and is counted.
-        boolean keyUpdate = TLS_1_3.equals(engine.getSession().getProtocol());
         engine.beginHandshake();
-        if (!keyUpdate) {
-            handshaking.set(true);
-        }
+        handshakeState.compareAndSet(/* expectedValue= */ IDLE, /* newValue= */ HANDSHAKING);
     }
 
     @Override
@@ -427,23 +426,37 @@ final class InstrumentedSslEngine extends SSLEngine {
 
     private SSLEngineResult check(SSLEngineResult result) {
         if (result.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.FINISHED
-                && handshaking.compareAndSet(/* expectedValue= */ true, /* newValue= */ false)) {
-            TlsHandshakeInspector current = inspector;
-            if (current != null) {
-                inspector = null;
-            }
+                && handshakeState.get() == HANDSHAKING) {
             try {
-                SSLSession session = engine.getSession();
-                if (session != null) {
-                    String cipherSuite = session.getCipherSuite();
-                    String protocol = session.getProtocol();
-                    String keyExchange = resolveKeyExchange(session, protocol, cipherSuite, current);
-                    HandshakeInstrumentation.record(metrics, name, session, cipherSuite, protocol, keyExchange);
-                }
+                recordHandshake();
             } catch (RuntimeException e) {
                 log.warn("Failed to record handshake metrics", e);
             }
         }
         return result;
+    }
+
+    private void recordHandshake() {
+        SSLSession session = engine.getSession();
+        String protocol = session != null ? session.getProtocol() : null;
+        // The next state is chosen before claiming this FINISHED so a concurrent 'beginHandshake' cannot re-arm
+        // counting between the claim and the TLS 1.3 check.
+        int next = isTls13(protocol) ? KEY_UPDATES_ONLY : IDLE;
+        if (!handshakeState.compareAndSet(/* expectedValue= */ HANDSHAKING, /* newValue= */ next)) {
+            return;
+        }
+        TlsHandshakeInspector current = inspector;
+        if (current != null) {
+            inspector = null;
+        }
+        if (session != null && protocol != null) {
+            String cipherSuite = session.getCipherSuite();
+            String keyExchange = resolveKeyExchange(session, protocol, cipherSuite, current);
+            HandshakeInstrumentation.record(metrics, name, session, cipherSuite, protocol, keyExchange);
+        }
+    }
+
+    private static boolean isTls13(@Nullable String protocol) {
+        return "TLSv1.3".equals(protocol) || "DTLSv1.3".equals(protocol);
     }
 }
