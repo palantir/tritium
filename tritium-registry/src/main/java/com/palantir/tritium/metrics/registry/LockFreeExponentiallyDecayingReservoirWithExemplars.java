@@ -26,10 +26,8 @@ import com.palantir.tritium.metrics.registry.WeightedSnapshotWithExemplars.Weigh
 import java.time.Duration;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 import java.util.function.BiConsumer;
-import org.jspecify.annotations.Nullable;
 
 /**
  * <p>
@@ -38,7 +36,9 @@ import org.jspecify.annotations.Nullable;
  * and adds support for capturing exemplar metadata, maintaining basically every other aspect of its original design.
  * <p>
  * Unlike upstream, {@link #getSnapshot()} builds its snapshot with {@link SampleCollector}, which gives the same
- * result as {@link com.codahale.metrics.WeightedSnapshot} without its intermediate copies and object sort.
+ * result as {@link com.codahale.metrics.WeightedSnapshot} for the retained samples without its intermediate copies
+ * and object sort. Snapshots filter samples whose weight is negligible next to the newest sample and free their
+ * slots when the map stays unchanged during selection. See {@link NegligibleSamples}.
  * <p>
  * Exemplar metadata is captured via the provided {@link ExemplarMetadataProvider}, which is invoked every time a
  * sample is selected to be added to the reservoir (ie for certain occurrences of {@link Reservoir#update(long)}).
@@ -57,60 +57,37 @@ public final class LockFreeExponentiallyDecayingReservoirWithExemplars implement
             stateUpdater = AtomicReferenceFieldUpdater.newUpdater(
                     LockFreeExponentiallyDecayingReservoirWithExemplars.class, State.class, "state");
 
-    private final int size;
     private final long rescaleThresholdNanos;
     private final Clock clock;
     private volatile State state;
 
     private static final class State {
-
-        private static final AtomicIntegerFieldUpdater<State> countUpdater =
-                AtomicIntegerFieldUpdater.newUpdater(State.class, "count");
-
         private final double alphaNanos;
         private final int size;
         private final long startTick;
-        // Count is updated after samples are successfully added to the map.
-        private final ConcurrentSkipListMap<Double, WeightedSampleWithExemplar> values;
-
-        private volatile int count;
-
+        private final DecayingReservoirSamples<WeightedSampleWithExemplar> samples;
         private final ExemplarMetadataProvider<?> exemplarMetadataProvider;
 
         State(
                 double alphaNanos,
                 int size,
                 long startTick,
-                int count,
-                ConcurrentSkipListMap<Double, WeightedSampleWithExemplar> values,
-                ExemplarMetadataProvider<?> exemplarMetadataProvider) {
+                ExemplarMetadataProvider<?> exemplarMetadataProvider,
+                DecayingReservoirSamples<WeightedSampleWithExemplar> samples) {
             this.alphaNanos = alphaNanos;
             this.size = size;
             this.startTick = startTick;
-            this.values = values;
-            this.count = count;
+            this.samples = samples;
             this.exemplarMetadataProvider = exemplarMetadataProvider;
         }
 
         private void update(long value, long timestampNanos) {
             double itemWeight = weight(timestampNanos - startTick);
             double priority = itemWeight / ThreadLocalRandom.current().nextDouble();
-            boolean mapIsFull = count >= size;
-            if (!mapIsFull || values.firstKey() < priority) {
-                addSample(priority, value, itemWeight, mapIsFull, exemplarMetadataProvider.collect());
-            }
-        }
-
-        private void addSample(
-                double priority,
-                long value,
-                double itemWeight,
-                boolean bypassIncrement,
-                @Nullable Object exemplarMetadata) {
-            if (values.putIfAbsent(priority, new WeightedSampleWithExemplar(value, itemWeight, exemplarMetadata))
-                            == null
-                    && (bypassIncrement || countUpdater.incrementAndGet(this) > size)) {
-                values.pollFirstEntry();
+            if (samples.shouldAdd(priority)) {
+                samples.add(
+                        priority,
+                        new WeightedSampleWithExemplar(value, itemWeight, exemplarMetadataProvider.collect()));
             }
         }
 
@@ -136,12 +113,16 @@ public final class LockFreeExponentiallyDecayingReservoirWithExemplars implement
             long durationNanos = newTick - startTick;
             double scalingFactor = Math.exp(-alphaNanos * durationNanos);
             int newCount = 0;
+            double evictedWeight = 0;
             ConcurrentSkipListMap<Double, WeightedSampleWithExemplar> newValues = new ConcurrentSkipListMap<>();
             if (Double.compare(scalingFactor, 0) != 0) {
                 RescalingConsumer consumer = new RescalingConsumer(scalingFactor, newValues);
-                values.forEach(consumer);
+                samples.forEach(consumer);
                 // make sure the counter is in sync with the number of stored samples.
                 newCount = consumer.count;
+                // Read the budget after copying the map. An eviction that lands during the copy is charged in full,
+                // even for samples the copy kept, which only tightens the cap.
+                evictedWeight = samples.evictedWeight() * scalingFactor;
             }
             // It's possible that more values were added while the map was scanned, those with the
             // minimum priorities are removed.
@@ -149,7 +130,12 @@ public final class LockFreeExponentiallyDecayingReservoirWithExemplars implement
                 Preconditions.checkNotNull(newValues.pollFirstEntry(), "Expected an entry");
                 newCount--;
             }
-            return new State(alphaNanos, size, newTick, newCount, newValues, exemplarMetadataProvider);
+            return new State(
+                    alphaNanos,
+                    size,
+                    newTick,
+                    exemplarMetadataProvider,
+                    new DecayingReservoirSamples<>(size, newValues, newCount, evictedWeight));
         }
 
         private double weight(long durationNanos) {
@@ -189,16 +175,15 @@ public final class LockFreeExponentiallyDecayingReservoirWithExemplars implement
             ExemplarMetadataProvider<?> exemplarMetadataProvider) {
         // Scale alpha to nanoseconds
         double alphaNanos = alpha * SECONDS_PER_NANO;
-        this.size = size;
         this.clock = clock;
         this.rescaleThresholdNanos = rescaleThreshold.toNanos();
         this.state = new State(
-                alphaNanos, size, clock.getTick(), 0, new ConcurrentSkipListMap<>(), exemplarMetadataProvider);
+                alphaNanos, size, clock.getTick(), exemplarMetadataProvider, new DecayingReservoirSamples<>(size));
     }
 
     @Override
     public int size() {
-        return Math.min(size, state.count);
+        return state.samples.size();
     }
 
     @Override
@@ -232,11 +217,9 @@ public final class LockFreeExponentiallyDecayingReservoirWithExemplars implement
     @Override
     public Snapshot getSnapshot() {
         State stateSnapshot = rescaleIfNeeded(clock.getTick());
-        // A fill race can leave count a few above the samples until the next rescale. That only leaves the snapshot
-        // spare capacity; clamping to size would make the collector grow whenever an insert is in flight.
         WeightedSnapshotWithExemplars.Collector collector =
-                new WeightedSnapshotWithExemplars.Collector(stateSnapshot.count);
-        stateSnapshot.values.forEach(collector);
+                new WeightedSnapshotWithExemplars.Collector(stateSnapshot.samples.size());
+        stateSnapshot.samples.collect(collector);
         return collector.snapshot(stateSnapshot.exemplarMetadataProvider);
     }
 
