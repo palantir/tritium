@@ -76,7 +76,12 @@ final class NonPostQuantumHandshake {
         if (!(session instanceof ExtendedSSLSession extendedSession)) {
             return List.of();
         }
-        List<SNIServerName> serverNames = extendedSession.getRequestedServerNames();
+        List<SNIServerName> serverNames;
+        try {
+            serverNames = extendedSession.getRequestedServerNames();
+        } catch (UnsupportedOperationException _e) {
+            return List.of();
+        }
         if (serverNames == null || serverNames.isEmpty()) {
             return List.of();
         }

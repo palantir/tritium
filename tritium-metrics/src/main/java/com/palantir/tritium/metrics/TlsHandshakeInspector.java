@@ -20,6 +20,7 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.nio.ByteBuffer;
+import java.util.Locale;
 import javax.net.ssl.ExtendedSSLSession;
 import javax.net.ssl.SSLSession;
 import org.jspecify.annotations.Nullable;
@@ -28,18 +29,20 @@ import org.jspecify.annotations.Nullable;
  * Resolves the negotiated TLS key exchange named group.
  *
  * <p>On JDK 28+, prefers {@code ExtendedSSLSession.getNamedGroup()} (JDK-8388519) via a one-time
- * {@link MethodHandle} lookup so callers can avoid allocating an inspector altogether.
+ * {@link MethodHandle} lookup for providers that implement it.
  *
- * <p>On earlier JDKs, passively inspects plaintext server-to-client TLS handshake bytes observed on
+ * <p>On earlier JDKs (or JDK 28+ providers whose session inherits the default {@code UnsupportedOperationException}),
+ * passively inspects plaintext server-to-client TLS handshake bytes observed on
  * {@link javax.net.ssl.SSLEngine} ({@code wrap} output in server mode, {@code unwrap} input in client mode):
  * <ul>
  *   <li>TLS 1.3 {@code ServerHello} ({@code key_share} extension {@code 0x0033}, {@code pre_shared_key}
  *       {@code 0x0029}, and skipping {@code HelloRetryRequest})</li>
- *   <li>TLS 1.2 {@code ServerKeyExchange} ({@code named_curve} ECDHE groups), abbreviated/resumed handshakes,
- *       and static RSA fallback</li>
+ *   <li>TLS 1.2 {@code ServerKeyExchange} ({@code named_curve} ECDHE and ECDHE-PSK groups),
+ *       abbreviated/resumed handshakes, and static RSA fallback</li>
  * </ul>
  *
- * <p>All reads use index-based {@link ByteBuffer#get(int)} calls so direct buffers are supported without copying.
+ * <p>All reads stream directly via index-based {@link ByteBuffer#get(int)} calls without allocating message
+ * buffers, skipping extension bodies (such as hybrid ML-KEM key shares) and PSK identity hints in O(1).
  * Once the key exchange is determined (or parsing cannot proceed), further records on the connection are ignored
  * via a single volatile boolean check.
  */
@@ -67,6 +70,34 @@ final class TlsHandshakeInspector {
     private static final int TLS_1_3_VERSION = 0x0304;
     private static final int EC_CURVE_TYPE_NAMED_CURVE = 0x03;
 
+    // ServerHello streaming parser states
+    private static final int SH_IGNORE = 0;
+    private static final int SH_LEGACY_VERSION = 1;
+    private static final int SH_RANDOM = 2;
+    private static final int SH_SESSION_ID_LEN = 3;
+    private static final int SH_SKIP_SESSION_ID = 4;
+    private static final int SH_CIPHER_SUITE_0 = 5;
+    private static final int SH_CIPHER_SUITE_1 = 6;
+    private static final int SH_COMPRESSION = 7;
+    private static final int SH_EXTS_LEN_0 = 8;
+    private static final int SH_EXTS_LEN_1 = 9;
+    private static final int SH_EXT_TYPE_0 = 10;
+    private static final int SH_EXT_TYPE_1 = 11;
+    private static final int SH_EXT_LEN_0 = 12;
+    private static final int SH_EXT_LEN_1 = 13;
+    private static final int SH_EXT_VAL_0 = 14;
+    private static final int SH_EXT_VAL_1 = 15;
+    private static final int SH_SKIP_EXT_BODY = 16;
+
+    // ServerKeyExchange streaming parser states
+    private static final int SKE_IGNORE = 0;
+    private static final int SKE_PSK_HINT_LEN_0 = 1;
+    private static final int SKE_PSK_HINT_LEN_1 = 2;
+    private static final int SKE_SKIP_PSK_HINT = 3;
+    private static final int SKE_CURVE_TYPE = 4;
+    private static final int SKE_GROUP_0 = 5;
+    private static final int SKE_GROUP_1 = 6;
+
     // RFC 8446 Section 4.1.3: SHA-256("HelloRetryRequest")
     private static final byte[] HELLO_RETRY_REQUEST_RANDOM = {
         (byte) 0xCF, (byte) 0x21, (byte) 0xAD, (byte) 0x74,
@@ -79,26 +110,51 @@ final class TlsHandshakeInspector {
         (byte) 0xC8, (byte) 0xA8, (byte) 0x33, (byte) 0x9C
     };
 
-    private static final int MAX_SERVER_HELLO_BYTES = 16 * 1024;
-    private static final int RECORD_HEADER_BYTES = 5;
-    private static final int HANDSHAKE_HEADER_BYTES = 4;
+    // Inclusive [low, high] IANA code point ranges for TLS 1.2 ECDHE (non-PSK) cipher suites.
+    private static final int[] ECDHE_CIPHER_RANGES = {
+        0xC006, 0xC019,
+        0xC023, 0xC032,
+        0xC048, 0xC04F,
+        0xC05C, 0xC063,
+        0xC072, 0xC079,
+        0xC086, 0xC08D,
+        0xC0AC, 0xC0AF,
+        0xCCA8, 0xCCA9
+    };
 
-    private final byte[] recordHeader = new byte[RECORD_HEADER_BYTES];
     private int recordHeaderPos;
     private int recordContentType = -1;
+    private int recordHeaderLen;
     private int recordRemaining;
 
-    private final byte[] handshakeHeader = new byte[HANDSHAKE_HEADER_BYTES];
     private int handshakeHeaderPos;
     private int handshakeMsgType = -1;
+    private int handshakeHeaderLen;
     private int handshakeRemaining;
 
-    private byte @Nullable [] messageBuf;
+    // ServerHello streaming state
+    private int shState = SH_IGNORE;
+    private int shSkipRemaining;
+    private int shRandomIdx;
+    private boolean shMatchesHrr;
+    private boolean shIsHrr;
+    private boolean shHeaderComplete;
+    private int shCipherSuite = -1;
+    private int shExtsRemaining;
+    private int shExtType;
+    private int shExtLen;
+    private int shExtVal;
+    private boolean shIsTls13;
+    private boolean shHasPreSharedKey;
+    private int shKeyShareGroup = -1;
 
-    private int messageBufPos;
-    private int messageCaptureLimit;
+    // ServerKeyExchange streaming state
+    private int skeState = SKE_IGNORE;
+    private int skeSkipRemaining;
+    private int skeGroup;
 
     private boolean sawTls12ServerHello;
+    private int tls12CipherSuite = -1;
     private boolean sawCertificate;
     private volatile boolean done;
 
@@ -108,8 +164,16 @@ final class TlsHandshakeInspector {
         return SESSION_GET_NAMED_GROUP != null;
     }
 
+    static @Nullable MethodHandle sessionGetNamedGroupHandle() {
+        return SESSION_GET_NAMED_GROUP;
+    }
+
     static boolean isPostQuantumKeyExchange(@Nullable String keyExchange) {
-        return keyExchange != null && keyExchange.contains("MLKEM");
+        return switch (normalizeNamedGroup(keyExchange)) {
+            case "MLKEM512", "MLKEM768", "MLKEM1024", "SecP256r1MLKEM768", "X25519MLKEM768", "SecP384r1MLKEM1024" ->
+                true;
+            default -> false;
+        };
     }
 
     static String resolveFromSession(SSLSession session, @Nullable String protocol, @Nullable String cipherSuite) {
@@ -121,12 +185,29 @@ final class TlsHandshakeInspector {
             @Nullable String protocol,
             @Nullable String cipherSuite,
             @Nullable MethodHandle getNamedGroupHandle) {
+        String resolved = tryResolveFromSession(session, protocol, cipherSuite, getNamedGroupHandle);
+        return resolved != null ? resolved : KEY_EXCHANGE_UNKNOWN;
+    }
+
+    /**
+     * Attempts to resolve the key exchange via {@code ExtendedSSLSession.getNamedGroup()}.
+     *
+     * @return the resolved key exchange tag, or {@code null} if the session does not support the API
+     *     (missing handle, non-{@link ExtendedSSLSession}, or {@link UnsupportedOperationException})
+     */
+    static @Nullable String tryResolveFromSession(
+            SSLSession session,
+            @Nullable String protocol,
+            @Nullable String cipherSuite,
+            @Nullable MethodHandle getNamedGroupHandle) {
         if (getNamedGroupHandle == null || !(session instanceof ExtendedSSLSession extendedSession)) {
-            return KEY_EXCHANGE_UNKNOWN;
+            return null;
         }
         try {
             String namedGroup = (String) getNamedGroupHandle.invokeExact(extendedSession);
             return resolveFromSessionNamedGroup(namedGroup, protocol, cipherSuite);
+        } catch (UnsupportedOperationException _e) {
+            return null;
         } catch (Throwable t) {
             if (t instanceof Error error) {
                 throw error;
@@ -138,7 +219,7 @@ final class TlsHandshakeInspector {
     private static String resolveFromSessionNamedGroup(
             @Nullable String namedGroup, @Nullable String protocol, @Nullable String cipherSuite) {
         if (namedGroup != null && !namedGroup.isEmpty()) {
-            return namedGroup;
+            return normalizeNamedGroup(namedGroup);
         }
         if ("TLSv1.3".equals(protocol)) {
             return KEY_EXCHANGE_PSK;
@@ -195,15 +276,21 @@ final class TlsHandshakeInspector {
 
     private int readRecordHeader(ByteBuffer buffer, int startPos, int endPos) {
         int pos = startPos;
-        int toCopy = Math.min(RECORD_HEADER_BYTES - recordHeaderPos, endPos - pos);
-        for (int i = 0; i < toCopy; i++) {
-            recordHeader[recordHeaderPos++] = buffer.get(pos++);
+        while (pos < endPos && recordHeaderPos < 5) {
+            int nextByte = buffer.get(pos++) & 0xFF;
+            switch (recordHeaderPos) {
+                case 0 -> recordContentType = nextByte;
+                case 3 -> recordHeaderLen = nextByte << 8;
+                case 4 -> recordHeaderLen |= nextByte;
+                default -> {}
+            }
+            recordHeaderPos++;
         }
-        if (recordHeaderPos < RECORD_HEADER_BYTES) {
+        if (recordHeaderPos < 5) {
             return pos;
         }
-        recordContentType = recordHeader[0] & 0xFF;
-        recordRemaining = ((recordHeader[3] & 0xFF) << 8) | (recordHeader[4] & 0xFF);
+        recordRemaining = recordHeaderLen;
+        recordHeaderLen = 0;
         recordHeaderPos = 0;
 
         if (recordContentType == CONTENT_TYPE_CHANGE_CIPHER_SPEC && sawTls12ServerHello) {
@@ -220,14 +307,18 @@ final class TlsHandshakeInspector {
     synchronized void reset() {
         recordHeaderPos = 0;
         recordContentType = -1;
+        recordHeaderLen = 0;
         recordRemaining = 0;
         handshakeHeaderPos = 0;
         handshakeMsgType = -1;
+        handshakeHeaderLen = 0;
         handshakeRemaining = 0;
-        messageBuf = null;
-        messageBufPos = 0;
-        messageCaptureLimit = 0;
+        resetServerHelloState();
+        skeState = SKE_IGNORE;
+        skeSkipRemaining = 0;
+        skeGroup = 0;
         sawTls12ServerHello = false;
+        tls12CipherSuite = -1;
         sawCertificate = false;
         done = false;
         keyExchange = null;
@@ -270,7 +361,11 @@ final class TlsHandshakeInspector {
                 continue;
             }
             int chunk = Math.min(handshakeRemaining, end - pos);
-            captureMessageBytes(buffer, pos, chunk);
+            if (handshakeMsgType == HANDSHAKE_SERVER_HELLO) {
+                feedServerHelloBytes(buffer, pos, pos + chunk);
+            } else if (handshakeMsgType == HANDSHAKE_SERVER_KEY_EXCHANGE) {
+                feedServerKeyExchangeBytes(buffer, pos, pos + chunk);
+            }
             pos += chunk;
             handshakeRemaining -= chunk;
             if (!done && handshakeRemaining == 0) {
@@ -281,136 +376,276 @@ final class TlsHandshakeInspector {
 
     private int readHandshakeHeader(ByteBuffer buffer, int start, int end) {
         int pos = start;
-        int toCopy = Math.min(HANDSHAKE_HEADER_BYTES - handshakeHeaderPos, end - pos);
-        for (int i = 0; i < toCopy; i++) {
-            handshakeHeader[handshakeHeaderPos++] = buffer.get(pos++);
+        while (pos < end && handshakeHeaderPos < 4) {
+            int nextByte = buffer.get(pos++) & 0xFF;
+            switch (handshakeHeaderPos) {
+                case 0 -> handshakeMsgType = nextByte;
+                case 1 -> handshakeHeaderLen = nextByte << 16;
+                case 2 -> handshakeHeaderLen |= nextByte << 8;
+                case 3 -> handshakeHeaderLen |= nextByte;
+                default -> {}
+            }
+            handshakeHeaderPos++;
         }
-        if (handshakeHeaderPos < HANDSHAKE_HEADER_BYTES) {
+        if (handshakeHeaderPos < 4) {
             return pos;
         }
-        handshakeMsgType = handshakeHeader[0] & 0xFF;
-        handshakeRemaining =
-                ((handshakeHeader[1] & 0xFF) << 16) | ((handshakeHeader[2] & 0xFF) << 8) | (handshakeHeader[3] & 0xFF);
+        handshakeRemaining = handshakeHeaderLen;
+        handshakeHeaderLen = 0;
         handshakeHeaderPos = 0;
-        startHandshakeMessage(handshakeMsgType, handshakeRemaining);
-        if (handshakeRemaining == 0) {
+        startHandshakeMessage(handshakeMsgType);
+        if (!done && handshakeRemaining == 0) {
             finishHandshakeMessage();
         }
         return pos;
     }
 
-    private void captureMessageBytes(ByteBuffer buffer, int pos, int chunk) {
-        if (messageBuf == null || messageBufPos >= messageCaptureLimit) {
-            return;
-        }
-        int toCopy = Math.min(chunk, messageCaptureLimit - messageBufPos);
-        for (int i = 0; i < toCopy; i++) {
-            messageBuf[messageBufPos++] = buffer.get(pos + i);
-        }
-        if (handshakeMsgType == HANDSHAKE_SERVER_KEY_EXCHANGE && messageBufPos >= 3) {
-            parseServerKeyExchange(messageBuf);
-            messageBuf = null;
-            done = true;
-        }
-    }
-
-    private void startHandshakeMessage(int msgType, int bodyLength) {
-        messageBuf = null;
-        messageBufPos = 0;
-        messageCaptureLimit = 0;
-
+    private void startHandshakeMessage(int msgType) {
         if (msgType == HANDSHAKE_SERVER_HELLO) {
-            if (bodyLength > MAX_SERVER_HELLO_BYTES) {
-                done = true;
-                return;
-            }
-            messageBuf = new byte[bodyLength];
-            messageCaptureLimit = bodyLength;
+            resetServerHelloState();
+            shState = SH_LEGACY_VERSION;
+            shSkipRemaining = 2;
+            shMatchesHrr = true;
         } else if (msgType == HANDSHAKE_CERTIFICATE) {
             sawCertificate = true;
         } else if (msgType == HANDSHAKE_SERVER_KEY_EXCHANGE) {
-            int capture = Math.min(3, bodyLength);
-            messageBuf = new byte[capture];
-            messageCaptureLimit = capture;
+            skeSkipRemaining = 0;
+            skeGroup = 0;
+            if (isEcdhePskCipherSuite(tls12CipherSuite)) {
+                skeState = SKE_PSK_HINT_LEN_0;
+            } else if (isEcdheCipherSuite(tls12CipherSuite)) {
+                skeState = SKE_CURVE_TYPE;
+            } else {
+                skeState = SKE_IGNORE;
+                done = true;
+            }
         }
     }
 
     private void finishHandshakeMessage() {
-        byte[] buf = messageBuf;
-        messageBuf = null;
-        messageBufPos = 0;
-        messageCaptureLimit = 0;
-
         if (handshakeMsgType == HANDSHAKE_SERVER_HELLO) {
-            if (buf != null) {
-                parseServerHello(buf);
-            } else {
+            shState = SH_IGNORE;
+            if (shIsHrr) {
+                // RFC 8446 Section 4.1.3: HelloRetryRequest uses the ServerHello format with a magic random.
+                // Ignore it (and any middlebox-compat ChangeCipherSpec) and wait for the real ServerHello.
+                return;
+            }
+            if (!shHeaderComplete) {
                 done = true;
+                return;
+            }
+            if (shIsTls13) {
+                finishTls13ServerHello(shKeyShareGroup, shHasPreSharedKey);
+            } else {
+                sawTls12ServerHello = true;
+                tls12CipherSuite = shCipherSuite;
             }
         } else if (handshakeMsgType == HANDSHAKE_SERVER_KEY_EXCHANGE) {
-            if (buf != null && buf.length >= 3) {
-                parseServerKeyExchange(buf);
-            }
+            skeState = SKE_IGNORE;
             done = true;
         } else if (handshakeMsgType == HANDSHAKE_SERVER_HELLO_DONE) {
             done = true;
         }
     }
 
-    private void parseServerHello(byte[] body) {
-        // Minimum ServerHello: legacy_version(2) + random(32) + session_id_len(1) + cipher(2) + compression(1) = 38
-        if (body.length < 38) {
-            done = true;
-            return;
-        }
-        if (isHelloRetryRequest(body)) {
-            // RFC 8446 Section 4.1.3: HelloRetryRequest uses the ServerHello format with a magic random.
-            // Ignore it (and any middlebox-compat ChangeCipherSpec) and wait for the real ServerHello.
-            return;
-        }
-
-        int offset = 2 + 32;
-        int sessionIdLen = body[offset++] & 0xFF;
-        // Skip session_id + cipher_suite (2 bytes) + legacy_compression_method (1 byte)
-        offset += sessionIdLen + 3;
-        if (offset > body.length) {
-            done = true;
-            return;
-        }
-        parseServerHelloExtensions(body, offset);
+    private void resetServerHelloState() {
+        shState = SH_IGNORE;
+        shSkipRemaining = 0;
+        shRandomIdx = 0;
+        shMatchesHrr = false;
+        shIsHrr = false;
+        shHeaderComplete = false;
+        shCipherSuite = -1;
+        shExtsRemaining = 0;
+        shExtType = 0;
+        shExtLen = 0;
+        shExtVal = 0;
+        shIsTls13 = false;
+        shHasPreSharedKey = false;
+        shKeyShareGroup = -1;
     }
 
-    private void parseServerHelloExtensions(byte[] body, int startOffset) {
-        boolean isTls13 = false;
-        boolean hasPreSharedKey = false;
-        int keyShareGroup = -1;
-
-        if (startOffset + 2 <= body.length) {
-            int extensionsLength = readUint16(body, startOffset);
-            int offset = startOffset + 2;
-            int extensionsEnd = Math.min(offset + extensionsLength, body.length);
-            while (offset + 4 <= extensionsEnd) {
-                int extType = readUint16(body, offset);
-                int extLen = readUint16(body, offset + 2);
-                offset += 4;
-                if (offset + extLen > extensionsEnd) {
-                    break;
+    private void feedServerHelloBytes(ByteBuffer buffer, int start, int end) {
+        int pos = start;
+        while (pos < end && shState != SH_IGNORE) {
+            switch (shState) {
+                case SH_LEGACY_VERSION -> {
+                    int skip = Math.min(end - pos, shSkipRemaining);
+                    pos += skip;
+                    shSkipRemaining -= skip;
+                    if (shSkipRemaining == 0) {
+                        shState = SH_RANDOM;
+                    }
                 }
-                if (extType == EXT_SUPPORTED_VERSIONS && extLen == 2) {
-                    isTls13 = readUint16(body, offset) == TLS_1_3_VERSION;
-                } else if (extType == EXT_KEY_SHARE && extLen >= 2) {
-                    keyShareGroup = readUint16(body, offset);
-                } else if (extType == EXT_PRE_SHARED_KEY) {
-                    hasPreSharedKey = true;
+                case SH_RANDOM -> {
+                    byte nextByte = buffer.get(pos++);
+                    if (nextByte != HELLO_RETRY_REQUEST_RANDOM[shRandomIdx]) {
+                        shMatchesHrr = false;
+                    }
+                    shRandomIdx++;
+                    if (shRandomIdx == HELLO_RETRY_REQUEST_RANDOM.length) {
+                        if (shMatchesHrr) {
+                            shIsHrr = true;
+                            shState = SH_IGNORE;
+                        } else {
+                            shState = SH_SESSION_ID_LEN;
+                        }
+                    }
                 }
-                offset += extLen;
+                case SH_SESSION_ID_LEN -> {
+                    int sessionIdLen = buffer.get(pos++) & 0xFF;
+                    if (sessionIdLen > 0) {
+                        shSkipRemaining = sessionIdLen;
+                        shState = SH_SKIP_SESSION_ID;
+                    } else {
+                        shState = SH_CIPHER_SUITE_0;
+                    }
+                }
+                case SH_SKIP_SESSION_ID -> {
+                    int skip = Math.min(end - pos, shSkipRemaining);
+                    pos += skip;
+                    shSkipRemaining -= skip;
+                    if (shSkipRemaining == 0) {
+                        shState = SH_CIPHER_SUITE_0;
+                    }
+                }
+                case SH_CIPHER_SUITE_0 -> {
+                    shCipherSuite = (buffer.get(pos++) & 0xFF) << 8;
+                    shState = SH_CIPHER_SUITE_1;
+                }
+                case SH_CIPHER_SUITE_1 -> {
+                    shCipherSuite |= buffer.get(pos++) & 0xFF;
+                    shState = SH_COMPRESSION;
+                }
+                case SH_COMPRESSION -> {
+                    pos++;
+                    shHeaderComplete = true;
+                    shState = SH_EXTS_LEN_0;
+                }
+                case SH_EXTS_LEN_0 -> {
+                    shExtsRemaining = (buffer.get(pos++) & 0xFF) << 8;
+                    shState = SH_EXTS_LEN_1;
+                }
+                case SH_EXTS_LEN_1 -> {
+                    shExtsRemaining |= buffer.get(pos++) & 0xFF;
+                    shState = shExtsRemaining >= 4 ? SH_EXT_TYPE_0 : SH_IGNORE;
+                }
+                case SH_EXT_TYPE_0 -> {
+                    shExtType = (buffer.get(pos++) & 0xFF) << 8;
+                    shExtsRemaining--;
+                    shState = SH_EXT_TYPE_1;
+                }
+                case SH_EXT_TYPE_1 -> {
+                    shExtType |= buffer.get(pos++) & 0xFF;
+                    shExtsRemaining--;
+                    shState = SH_EXT_LEN_0;
+                }
+                case SH_EXT_LEN_0 -> {
+                    shExtLen = (buffer.get(pos++) & 0xFF) << 8;
+                    shExtsRemaining--;
+                    shState = SH_EXT_LEN_1;
+                }
+                case SH_EXT_LEN_1 -> {
+                    shExtLen |= buffer.get(pos++) & 0xFF;
+                    shExtsRemaining--;
+                    if (shExtLen > shExtsRemaining) {
+                        shState = SH_IGNORE;
+                    } else if ((shExtType == EXT_SUPPORTED_VERSIONS && shExtLen == 2)
+                            || (shExtType == EXT_KEY_SHARE && shExtLen >= 2)) {
+                        shState = SH_EXT_VAL_0;
+                    } else {
+                        if (shExtType == EXT_PRE_SHARED_KEY) {
+                            shHasPreSharedKey = true;
+                        }
+                        if (shExtLen == 0) {
+                            shState = shExtsRemaining >= 4 ? SH_EXT_TYPE_0 : SH_IGNORE;
+                        } else {
+                            shSkipRemaining = shExtLen;
+                            shExtsRemaining -= shExtLen;
+                            shState = SH_SKIP_EXT_BODY;
+                        }
+                    }
+                }
+                case SH_EXT_VAL_0 -> {
+                    shExtVal = (buffer.get(pos++) & 0xFF) << 8;
+                    shExtsRemaining--;
+                    shExtLen--;
+                    shState = SH_EXT_VAL_1;
+                }
+                case SH_EXT_VAL_1 -> {
+                    shExtVal |= buffer.get(pos++) & 0xFF;
+                    shExtsRemaining--;
+                    shExtLen--;
+                    if (shExtType == EXT_SUPPORTED_VERSIONS) {
+                        shIsTls13 = shExtVal == TLS_1_3_VERSION;
+                    } else if (shExtType == EXT_KEY_SHARE) {
+                        shKeyShareGroup = shExtVal;
+                    }
+                    if (shExtLen > 0) {
+                        shSkipRemaining = shExtLen;
+                        shExtsRemaining -= shExtLen;
+                        shState = SH_SKIP_EXT_BODY;
+                    } else {
+                        shState = shExtsRemaining >= 4 ? SH_EXT_TYPE_0 : SH_IGNORE;
+                    }
+                }
+                case SH_SKIP_EXT_BODY -> {
+                    int skip = Math.min(end - pos, shSkipRemaining);
+                    pos += skip;
+                    shSkipRemaining -= skip;
+                    if (shSkipRemaining == 0) {
+                        shState = shExtsRemaining >= 4 ? SH_EXT_TYPE_0 : SH_IGNORE;
+                    }
+                }
+                default -> shState = SH_IGNORE;
             }
         }
+    }
 
-        if (isTls13) {
-            finishTls13ServerHello(keyShareGroup, hasPreSharedKey);
-        } else {
-            sawTls12ServerHello = true;
+    private void feedServerKeyExchangeBytes(ByteBuffer buffer, int start, int end) {
+        int pos = start;
+        while (pos < end && !done && skeState != SKE_IGNORE) {
+            switch (skeState) {
+                case SKE_PSK_HINT_LEN_0 -> {
+                    skeSkipRemaining = (buffer.get(pos++) & 0xFF) << 8;
+                    skeState = SKE_PSK_HINT_LEN_1;
+                }
+                case SKE_PSK_HINT_LEN_1 -> {
+                    skeSkipRemaining |= buffer.get(pos++) & 0xFF;
+                    skeState = skeSkipRemaining > 0 ? SKE_SKIP_PSK_HINT : SKE_CURVE_TYPE;
+                }
+                case SKE_SKIP_PSK_HINT -> {
+                    int skip = Math.min(end - pos, skeSkipRemaining);
+                    pos += skip;
+                    skeSkipRemaining -= skip;
+                    if (skeSkipRemaining == 0) {
+                        skeState = SKE_CURVE_TYPE;
+                    }
+                }
+                case SKE_CURVE_TYPE -> {
+                    // RFC 8422 Section 5.4: ServerECDHParams starts with curve_type(1) = named_curve(3), namedcurve(2)
+                    if ((buffer.get(pos++) & 0xFF) == EC_CURVE_TYPE_NAMED_CURVE) {
+                        skeState = SKE_GROUP_0;
+                    } else {
+                        skeState = SKE_IGNORE;
+                        done = true;
+                    }
+                }
+                case SKE_GROUP_0 -> {
+                    skeGroup = (buffer.get(pos++) & 0xFF) << 8;
+                    skeState = SKE_GROUP_1;
+                }
+                case SKE_GROUP_1 -> {
+                    skeGroup |= buffer.get(pos++) & 0xFF;
+                    keyExchange = namedGroupName(skeGroup);
+                    skeState = SKE_IGNORE;
+                    done = true;
+                }
+                default -> {
+                    skeState = SKE_IGNORE;
+                    done = true;
+                }
+            }
         }
     }
 
@@ -425,25 +660,23 @@ final class TlsHandshakeInspector {
         done = true;
     }
 
-    private void parseServerKeyExchange(byte[] prefix) {
-        // RFC 8422 Section 5.4: ServerECDHParams starts with curve_type(1) = named_curve(3), namedcurve(2)
-        if ((prefix[0] & 0xFF) == EC_CURVE_TYPE_NAMED_CURVE) {
-            int groupId = readUint16(prefix, 1);
-            keyExchange = namedGroupName(groupId);
-        }
+    private static boolean isEcdhePskCipherSuite(int cipherSuiteId) {
+        // RFC 5489 (0xC033-0xC03B), RFC 7905 (0xCCAC), RFC 8442 (0xD001-0xD003, 0xD005)
+        return (cipherSuiteId >= 0xC033 && cipherSuiteId <= 0xC03B)
+                || cipherSuiteId == 0xCCAC
+                || cipherSuiteId == 0xD001
+                || cipherSuiteId == 0xD002
+                || cipherSuiteId == 0xD003
+                || cipherSuiteId == 0xD005;
     }
 
-    private static boolean isHelloRetryRequest(byte[] body) {
-        for (int i = 0; i < HELLO_RETRY_REQUEST_RANDOM.length; i++) {
-            if (body[2 + i] != HELLO_RETRY_REQUEST_RANDOM[i]) {
-                return false;
+    private static boolean isEcdheCipherSuite(int cipherSuiteId) {
+        for (int i = 0; i < ECDHE_CIPHER_RANGES.length; i += 2) {
+            if (cipherSuiteId >= ECDHE_CIPHER_RANGES[i] && cipherSuiteId <= ECDHE_CIPHER_RANGES[i + 1]) {
+                return true;
             }
         }
-        return true;
-    }
-
-    private static int readUint16(byte[] buf, int offset) {
-        return ((buf[offset] & 0xFF) << 8) | (buf[offset + 1] & 0xFF);
+        return false;
     }
 
     /**
@@ -468,6 +701,35 @@ final class TlsHandshakeInspector {
             case 0x11eb -> "SecP256r1MLKEM768";
             case 0x11ec -> "X25519MLKEM768";
             case 0x11ed -> "SecP384r1MLKEM1024";
+            default -> KEY_EXCHANGE_UNKNOWN;
+        };
+    }
+
+    /**
+     * Normalizes provider-reported named group strings into the same bounded canonical vocabulary as
+     * {@link #namedGroupName(int)}. Unrecognized names return {@link #KEY_EXCHANGE_UNKNOWN}.
+     */
+    static String normalizeNamedGroup(@Nullable String namedGroup) {
+        if (namedGroup == null || namedGroup.isEmpty()) {
+            return KEY_EXCHANGE_UNKNOWN;
+        }
+        return switch (namedGroup.toLowerCase(Locale.ROOT)) {
+            case "secp256r1", "prime256v1", "p-256", "p256" -> "secp256r1";
+            case "secp384r1", "p-384", "p384" -> "secp384r1";
+            case "secp521r1", "p-521", "p521" -> "secp521r1";
+            case "x25519" -> "x25519";
+            case "x448" -> "x448";
+            case "ffdhe2048" -> "ffdhe2048";
+            case "ffdhe3072" -> "ffdhe3072";
+            case "ffdhe4096" -> "ffdhe4096";
+            case "ffdhe6144" -> "ffdhe6144";
+            case "ffdhe8192" -> "ffdhe8192";
+            case "mlkem512", "ml-kem-512", "ml_kem_512" -> "MLKEM512";
+            case "mlkem768", "ml-kem-768", "ml_kem_768" -> "MLKEM768";
+            case "mlkem1024", "ml-kem-1024", "ml_kem_1024" -> "MLKEM1024";
+            case "secp256r1mlkem768", "p256_mlkem768" -> "SecP256r1MLKEM768";
+            case "x25519mlkem768", "x25519_mlkem768" -> "X25519MLKEM768";
+            case "secp384r1mlkem1024", "p384_mlkem1024" -> "SecP384r1MLKEM1024";
             default -> KEY_EXCHANGE_UNKNOWN;
         };
     }

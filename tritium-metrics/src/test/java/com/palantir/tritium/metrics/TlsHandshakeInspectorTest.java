@@ -17,19 +17,32 @@
 package com.palantir.tritium.metrics;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.palantir.tritium.metrics.InstrumentedSslEngine.SessionApiSupport;
+import com.palantir.tritium.metrics.registry.DefaultTaggedMetricRegistry;
+import com.palantir.tritium.metrics.registry.TaggedMetricRegistry;
 import java.io.ByteArrayOutputStream;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.security.Principal;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.ExtendedSSLSession;
 import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLEngineResult;
+import javax.net.ssl.SSLEngineResult.HandshakeStatus;
+import javax.net.ssl.SSLEngineResult.Status;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
 import org.jspecify.annotations.Nullable;
@@ -126,6 +139,220 @@ final class TlsHandshakeInspectorTest {
     }
 
     @Test
+    void parsesLargeHybridKeyShareWithoutBufferingAndWithTrailingExtension() {
+        ByteArrayOutputStream exts = new ByteArrayOutputStream();
+        // Put key_share (1120-byte ML-KEM-768 + 32-byte X25519 share) BEFORE supported_versions.
+        int keyLen = 1152;
+        writeUint16(exts, 0x0033);
+        writeUint16(exts, 4 + keyLen);
+        writeUint16(exts, 0x11ec);
+        writeUint16(exts, keyLen);
+        exts.write(new byte[keyLen], 0, keyLen);
+        writeUint16(exts, 0x002b);
+        writeUint16(exts, 2);
+        writeUint16(exts, 0x0304);
+
+        byte[] record =
+                tlsRecord(0x16, handshakeMessage(0x02, serverHelloBody(new byte[32], 0x1302, exts.toByteArray())));
+        TlsHandshakeInspector inspector = new TlsHandshakeInspector();
+        ByteBuffer buf = ByteBuffer.wrap(record);
+        for (int i = 0; i < record.length; i++) {
+            inspector.inspectServerFlight(buf, i, i + 1);
+        }
+
+        assertThat(inspector.isDone()).isTrue();
+        assertThat(inspector.resolveKeyExchange("TLS_AES_256_GCM_SHA384")).isEqualTo("X25519MLKEM768");
+    }
+
+    @Test
+    void parsesTls12EcdhePskServerKeyExchangeWithAndWithoutIdentityHint() {
+        for (byte[] hint : new byte[][] {new byte[0], "psk-identity-hint".getBytes(StandardCharsets.UTF_8)}) {
+            // 0xCCAC = TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256
+            byte[] serverHello = handshakeMessage(0x02, tls12ServerHello(0xCCAC));
+            byte[] ske = handshakeMessage(0x0c, ecdhePskServerKeyExchange(hint, 0x001d));
+            byte[] serverHelloDone = handshakeMessage(0x0e, new byte[0]);
+            byte[] wire = tlsRecord(0x16, concat(serverHello, ske, serverHelloDone));
+
+            TlsHandshakeInspector inspector = new TlsHandshakeInspector();
+            ByteBuffer buf = ByteBuffer.wrap(wire);
+            for (int i = 0; i < wire.length; i++) {
+                inspector.inspectServerFlight(buf, i, i + 1);
+            }
+
+            assertThat(inspector.resolveKeyExchange("TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256"))
+                    .isEqualTo("x25519");
+        }
+    }
+
+    @Test
+    void ignoresNonEcdheServerKeyExchange() {
+        // 0x009E = TLS_DHE_RSA_WITH_AES_128_GCM_SHA256; payload starts with 0x03 0x00 0x1d (would look like x25519)
+        byte[] serverHello = handshakeMessage(0x02, tls12ServerHello(0x009E));
+        byte[] certificate = handshakeMessage(0x0b, new byte[64]);
+        byte[] ske = handshakeMessage(0x0c, ecdheServerKeyExchange(0x001d));
+        byte[] wire = tlsRecord(0x16, concat(serverHello, certificate, ske));
+
+        TlsHandshakeInspector inspector = new TlsHandshakeInspector();
+        inspector.inspectServerFlight(ByteBuffer.wrap(wire), 0, wire.length);
+
+        assertThat(inspector.resolveKeyExchange("TLS_DHE_RSA_WITH_AES_128_GCM_SHA256"))
+                .isEqualTo("unknown");
+    }
+
+    @Test
+    void clientEngineSnapshotsInputBeforeUnwrapModificationAndHandlesUnderflow() throws Exception {
+        byte[] serverHello = tlsRecord(0x16, handshakeMessage(0x02, tls13ServerHello(0x11ec, false)));
+
+        for (int overload = 0; overload < 3; overload++) {
+            TaggedMetricRegistry metrics = new DefaultTaggedMetricRegistry();
+            SSLEngine delegate = mock(SSLEngine.class);
+            SSLSession session = mock(SSLSession.class);
+            when(delegate.getUseClientMode()).thenReturn(true);
+            when(delegate.getSession()).thenReturn(session);
+            when(session.getCipherSuite()).thenReturn("TLS_AES_256_GCM_SHA384");
+            when(session.getProtocol()).thenReturn("TLSv1.3");
+
+            // First call: BUFFER_UNDERFLOW consuming 0 bytes (must not double-count on retry).
+            // Second call: consumes the ServerHello and overwrites the source buffer in place.
+            int currentOverload = overload;
+            when(delegate.unwrap(any(ByteBuffer.class), any(ByteBuffer.class))).thenAnswer(inv -> {
+                ByteBuffer src = inv.getArgument(0);
+                if (src.remaining() < serverHello.length) {
+                    return new SSLEngineResult(Status.BUFFER_UNDERFLOW, HandshakeStatus.NEED_UNWRAP, 0, 0);
+                }
+                int start = src.position();
+                for (int i = 0; i < serverHello.length; i++) {
+                    src.put(start + i, (byte) 0xFF);
+                }
+                src.position(start + serverHello.length);
+                return new SSLEngineResult(Status.OK, HandshakeStatus.FINISHED, serverHello.length, 0);
+            });
+            when(delegate.unwrap(any(ByteBuffer.class), any(ByteBuffer[].class)))
+                    .thenAnswer(inv -> {
+                        ByteBuffer src = inv.getArgument(0);
+                        int start = src.position();
+                        for (int i = 0; i < serverHello.length; i++) {
+                            src.put(start + i, (byte) 0xFF);
+                        }
+                        src.position(start + serverHello.length);
+                        return new SSLEngineResult(Status.OK, HandshakeStatus.FINISHED, serverHello.length, 0);
+                    });
+            when(delegate.unwrap(any(ByteBuffer.class), any(ByteBuffer[].class), anyInt(), anyInt()))
+                    .thenAnswer(inv -> {
+                        ByteBuffer src = inv.getArgument(0);
+                        int start = src.position();
+                        for (int i = 0; i < serverHello.length; i++) {
+                            src.put(start + i, (byte) 0xFF);
+                        }
+                        src.position(start + serverHello.length);
+                        return new SSLEngineResult(Status.OK, HandshakeStatus.FINISHED, serverHello.length, 0);
+                    });
+
+            SSLEngine instrumented = new InstrumentedSslEngine(
+                    delegate,
+                    TlsMetrics.of(metrics),
+                    "client-" + currentOverload,
+                    null,
+                    new AtomicReference<>(SessionApiSupport.UNKNOWN));
+
+            ByteBuffer dst = ByteBuffer.allocate(64);
+            if (currentOverload == 0) {
+                ByteBuffer partial = ByteBuffer.wrap(Arrays.copyOf(serverHello, 10));
+                instrumented.unwrap(partial, dst);
+                instrumented.unwrap(ByteBuffer.wrap(serverHello.clone()), dst);
+            } else if (currentOverload == 1) {
+                instrumented.unwrap(ByteBuffer.wrap(serverHello.clone()), new ByteBuffer[] {dst});
+            } else {
+                instrumented.unwrap(ByteBuffer.wrap(serverHello.clone()), new ByteBuffer[] {dst}, 0, 1);
+            }
+
+            assertThat(metrics.getMetrics()).hasSize(1);
+            assertThat(TlsMetrics.of(metrics)
+                            .handshake()
+                            .context("client-" + currentOverload)
+                            .cipher("TLS_AES_256_GCM_SHA384")
+                            .protocol("TLSv1.3")
+                            .keyExchange("X25519MLKEM768")
+                            .build()
+                            .getCount())
+                    .isOne();
+        }
+    }
+
+    @Test
+    void detectsSessionNamedGroupSupportPerProviderAndRetainsWireFallback() throws Exception {
+        MethodHandle handle = fakeGetNamedGroupHandle();
+        byte[] serverHello = tlsRecord(0x16, handshakeMessage(0x02, tls13ServerHello(0x11ec, false)));
+
+        // Provider inheriting default ExtendedSSLSession.getNamedGroup() -> throws UnsupportedOperationException.
+        AtomicReference<SessionApiSupport> unsupportedProvider = new AtomicReference<>(SessionApiSupport.UNKNOWN);
+        TaggedMetricRegistry fallbackMetrics = new DefaultTaggedMetricRegistry();
+        FakeJdk28Session unsupportedSession = mock(FakeJdk28Session.class);
+        when(unsupportedSession.getCipherSuite()).thenReturn("TLS_AES_256_GCM_SHA384");
+        when(unsupportedSession.getProtocol()).thenReturn("TLSv1.3");
+        when(unsupportedSession.getNamedGroup()).thenThrow(new UnsupportedOperationException("default"));
+
+        for (int i = 0; i < 2; i++) {
+            SSLEngine delegate = mock(SSLEngine.class);
+            when(delegate.getUseClientMode()).thenReturn(true);
+            when(delegate.getSession()).thenReturn(unsupportedSession);
+            when(delegate.unwrap(any(ByteBuffer.class), any(ByteBuffer.class)))
+                    .thenReturn(new SSLEngineResult(Status.OK, HandshakeStatus.FINISHED, serverHello.length, 0));
+
+            SSLEngine engine = new InstrumentedSslEngine(
+                    delegate, TlsMetrics.of(fallbackMetrics), "fallback", handle, unsupportedProvider);
+            engine.unwrap(ByteBuffer.wrap(serverHello.clone()), ByteBuffer.allocate(64));
+        }
+
+        // First handshake detected UNSUPPORTED and fell back to wire inspection; second handshake never called it.
+        assertThat(unsupportedProvider.get()).isEqualTo(SessionApiSupport.UNSUPPORTED);
+        verify(unsupportedSession, times(1)).getNamedGroup();
+        assertThat(fallbackMetrics.getMetrics()).hasSize(1);
+        assertThat(TlsMetrics.of(fallbackMetrics)
+                        .handshake()
+                        .context("fallback")
+                        .cipher("TLS_AES_256_GCM_SHA384")
+                        .protocol("TLSv1.3")
+                        .keyExchange("X25519MLKEM768")
+                        .build()
+                        .getCount())
+                .isEqualTo(2);
+
+        // Provider implementing getNamedGroup() -> transitions to SUPPORTED and skips wire inspection.
+        AtomicReference<SessionApiSupport> supportedProvider = new AtomicReference<>(SessionApiSupport.UNKNOWN);
+        TaggedMetricRegistry apiMetrics = new DefaultTaggedMetricRegistry();
+        FakeJdk28Session supportedSession = mock(FakeJdk28Session.class);
+        when(supportedSession.getCipherSuite()).thenReturn("TLS_AES_256_GCM_SHA384");
+        when(supportedSession.getProtocol()).thenReturn("TLSv1.3");
+        when(supportedSession.getNamedGroup()).thenReturn("X25519MLKEM768");
+
+        for (int i = 0; i < 2; i++) {
+            SSLEngine delegate = mock(SSLEngine.class);
+            when(delegate.getUseClientMode()).thenReturn(true);
+            when(delegate.getSession()).thenReturn(supportedSession);
+            when(delegate.unwrap(any(ByteBuffer.class), any(ByteBuffer.class)))
+                    .thenReturn(new SSLEngineResult(Status.OK, HandshakeStatus.FINISHED, 0, 0));
+
+            SSLEngine engine =
+                    new InstrumentedSslEngine(delegate, TlsMetrics.of(apiMetrics), "api", handle, supportedProvider);
+            engine.unwrap(ByteBuffer.allocate(0), ByteBuffer.allocate(64));
+        }
+
+        assertThat(supportedProvider.get()).isEqualTo(SessionApiSupport.SUPPORTED);
+        verify(supportedSession, times(2)).getNamedGroup();
+        assertThat(apiMetrics.getMetrics()).hasSize(1);
+        assertThat(TlsMetrics.of(apiMetrics)
+                        .handshake()
+                        .context("api")
+                        .cipher("TLS_AES_256_GCM_SHA384")
+                        .protocol("TLSv1.3")
+                        .keyExchange("X25519MLKEM768")
+                        .build()
+                        .getCount())
+                .isEqualTo(2);
+    }
+
+    @Test
     void detectsTls12AbbreviatedResumption() {
         byte[] serverHello = tlsRecord(0x16, handshakeMessage(0x02, tls12ServerHello()));
         byte[] ccs = tlsRecord(0x14, new byte[] {0x01});
@@ -189,6 +416,22 @@ final class TlsHandshakeInspectorTest {
         when(session.getNamedGroup()).thenReturn("X25519MLKEM768");
         assertThat(TlsHandshakeInspector.resolveFromSession(session, "TLSv1.3", "TLS_AES_256_GCM_SHA384", handle))
                 .isEqualTo("X25519MLKEM768");
+
+        when(session.getNamedGroup()).thenReturn("x25519mlkem768");
+        assertThat(TlsHandshakeInspector.resolveFromSession(session, "TLSv1.3", "TLS_AES_256_GCM_SHA384", handle))
+                .isEqualTo("X25519MLKEM768");
+
+        when(session.getNamedGroup()).thenReturn("X25519");
+        assertThat(TlsHandshakeInspector.resolveFromSession(session, "TLSv1.3", "TLS_AES_256_GCM_SHA384", handle))
+                .isEqualTo("x25519");
+
+        when(session.getNamedGroup()).thenReturn("prime256v1");
+        assertThat(TlsHandshakeInspector.resolveFromSession(session, "TLSv1.3", "TLS_AES_256_GCM_SHA384", handle))
+                .isEqualTo("secp256r1");
+
+        when(session.getNamedGroup()).thenReturn("vendor_custom_group");
+        assertThat(TlsHandshakeInspector.resolveFromSession(session, "TLSv1.3", "TLS_AES_256_GCM_SHA384", handle))
+                .isEqualTo("unknown");
 
         when(session.getNamedGroup()).thenReturn(null);
         assertThat(TlsHandshakeInspector.resolveFromSession(session, "TLSv1.3", "TLS_AES_256_GCM_SHA384", handle))
@@ -259,6 +502,11 @@ final class TlsHandshakeInspectorTest {
                 .isNull();
         assertThat(NonPostQuantumHandshake.getRequestedServerNames(unverifiedSession))
                 .isEmpty();
+
+        ExtendedSSLSession unsupportedSniSession = mock(ExtendedSSLSession.class);
+        when(unsupportedSniSession.getRequestedServerNames()).thenThrow(new UnsupportedOperationException("no sni"));
+        assertThat(NonPostQuantumHandshake.getRequestedServerNames(unsupportedSniSession))
+                .isEmpty();
     }
 
     private static byte[] tlsRecord(int contentType, byte[] payload) {
@@ -317,16 +565,24 @@ final class TlsHandshakeInspectorTest {
     }
 
     private static byte[] tls12ServerHello() {
-        return serverHelloBody(new byte[32], new byte[0]);
+        return tls12ServerHello(0xC030);
+    }
+
+    private static byte[] tls12ServerHello(int cipherSuite) {
+        return serverHelloBody(new byte[32], cipherSuite, new byte[0]);
     }
 
     private static byte[] serverHelloBody(byte[] random, byte[] extensions) {
+        return serverHelloBody(random, 0x1302, extensions);
+    }
+
+    private static byte[] serverHelloBody(byte[] random, int cipherSuite, byte[] extensions) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         writeUint16(out, 0x0303);
         out.write(random, 0, 32);
         out.write(32); // session_id_len
         out.write(new byte[32], 0, 32);
-        writeUint16(out, 0x1302); // cipher_suite
+        writeUint16(out, cipherSuite);
         out.write(0x00); // compression_method
         if (extensions.length > 0) {
             writeUint16(out, extensions.length);
@@ -341,6 +597,15 @@ final class TlsHandshakeInspectorTest {
         writeUint16(out, namedGroupId);
         out.write(32); // public key length
         out.write(new byte[32], 0, 32);
+        return out.toByteArray();
+    }
+
+    private static byte[] ecdhePskServerKeyExchange(byte[] pskIdentityHint, int namedGroupId) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeUint16(out, pskIdentityHint.length);
+        out.write(pskIdentityHint, 0, pskIdentityHint.length);
+        byte[] ecdhParams = ecdheServerKeyExchange(namedGroupId);
+        out.write(ecdhParams, 0, ecdhParams.length);
         return out.toByteArray();
     }
 

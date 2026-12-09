@@ -31,6 +31,8 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Method;
+import java.net.InetAddress;
+import java.net.Socket;
 import java.net.URI;
 import java.net.URL;
 import java.net.http.HttpClient;
@@ -106,10 +108,11 @@ final class InstrumentedSslContextTest {
         try (Closeable ignored = server(newServerContext())) {
             SSLContext context = MetricRegistries.instrument(metrics, newClientContext(), contextName);
             HttpsURLConnection con = (HttpsURLConnection) new URL("https://localhost:" + PORT).openConnection();
-            con.setSSLSocketFactory(context.getSocketFactory());
+            con.setSSLSocketFactory(withNamedGroups(context.getSocketFactory(), "x25519"));
             assertThat(con.getResponseCode()).isEqualTo(200);
         }
 
+        String expectedKeyExchange = TlsHandshakeInspector.hasSessionNamedGroupApi() ? "x25519" : "unknown";
         MetricName name = findName(
                 metrics,
                 MetricName.builder()
@@ -117,7 +120,7 @@ final class InstrumentedSslContextTest {
                         .putSafeTags("context", contextName)
                         .putSafeTags("cipher", ENABLED_CIPHER)
                         .putSafeTags("protocol", ENABLED_PROTOCOL)
-                        .putSafeTags("keyExchange", "unknown")
+                        .putSafeTags("keyExchange", expectedKeyExchange)
                         .build());
         assertThat(metrics.getMetrics()).containsOnlyKeys(name);
         assertThat(metrics.meter(name).getCount()).isOne();
@@ -547,6 +550,64 @@ final class InstrumentedSslContextTest {
         // Use reflection because tritium-metrics compiles with libraryTarget=17 while runtime is JDK 25
         Method setNamedGroups = SSLParameters.class.getMethod("setNamedGroups", String[].class);
         setNamedGroups.invoke(params, (Object) namedGroups);
+    }
+
+    private static SSLSocketFactory withNamedGroups(SSLSocketFactory delegate, String... namedGroups) {
+        return new SSLSocketFactory() {
+            private Socket configure(Socket socket) {
+                if (socket instanceof SSLSocket sslSocket) {
+                    SSLParameters params = sslSocket.getSSLParameters();
+                    try {
+                        setNamedGroups(params, namedGroups);
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                    sslSocket.setSSLParameters(params);
+                }
+                return socket;
+            }
+
+            @Override
+            public String[] getDefaultCipherSuites() {
+                return delegate.getDefaultCipherSuites();
+            }
+
+            @Override
+            public String[] getSupportedCipherSuites() {
+                return delegate.getSupportedCipherSuites();
+            }
+
+            @Override
+            public Socket createSocket() throws IOException {
+                return configure(delegate.createSocket());
+            }
+
+            @Override
+            public Socket createSocket(Socket socket, String host, int port, boolean autoClose) throws IOException {
+                return configure(delegate.createSocket(socket, host, port, autoClose));
+            }
+
+            @Override
+            public Socket createSocket(String host, int port) throws IOException {
+                return configure(delegate.createSocket(host, port));
+            }
+
+            @Override
+            public Socket createSocket(String host, int port, InetAddress localHost, int localPort) throws IOException {
+                return configure(delegate.createSocket(host, port, localHost, localPort));
+            }
+
+            @Override
+            public Socket createSocket(InetAddress host, int port) throws IOException {
+                return configure(delegate.createSocket(host, port));
+            }
+
+            @Override
+            public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort)
+                    throws IOException {
+                return configure(delegate.createSocket(address, port, localAddress, localPort));
+            }
+        };
     }
 
     private static SSLContext newClientContext() throws IOException, GeneralSecurityException {
