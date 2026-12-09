@@ -36,6 +36,7 @@ final class InstrumentedSslEngine extends SSLEngine {
 
     private static final SafeLogger log = SafeLoggerFactory.get(InstrumentedSslEngine.class);
     private static final int MAX_UNWRAP_SNAPSHOT_BYTES = 64 * 1024;
+    private static final String TLS_1_3 = "TLSv1.3";
 
     enum SessionApiSupport {
         UNKNOWN,
@@ -51,7 +52,8 @@ final class InstrumentedSslEngine extends SSLEngine {
                 }
             };
 
-    // n.b. This value is set using 'beginHandshake' for renegotiation. We instrument both because ciphers may change.
+    // n.b. This value is set using 'beginHandshake' for TLS 1.2 renegotiation. We instrument both because ciphers may
+    // change.
     private final AtomicBoolean handshaking = new AtomicBoolean(true);
     private final @Nullable MethodHandle getNamedGroupHandle;
     private final AtomicReference<SessionApiSupport> sessionApiSupport;
@@ -258,8 +260,13 @@ final class InstrumentedSslEngine extends SSLEngine {
 
     @Override
     public void beginHandshake() throws SSLException {
+        // On an established TLS 1.3 session this sends a KeyUpdate, which rotates traffic keys without a new
+        // handshake, so it must not be counted. TLS 1.2 renegotiation is a real handshake and is counted.
+        boolean keyUpdate = TLS_1_3.equals(engine.getSession().getProtocol());
         engine.beginHandshake();
-        handshaking.set(true);
+        if (!keyUpdate) {
+            handshaking.set(true);
+        }
     }
 
     @Override

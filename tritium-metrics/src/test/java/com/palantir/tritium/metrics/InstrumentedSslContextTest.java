@@ -19,6 +19,7 @@ package com.palantir.tritium.metrics;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assumptions.assumeThat;
 
+import com.codahale.metrics.Meter;
 import com.google.common.collect.MoreCollectors;
 import com.palantir.tritium.event.InstrumentationProperties;
 import com.palantir.tritium.metrics.registry.DefaultTaggedMetricRegistry;
@@ -413,6 +414,36 @@ final class InstrumentedSslContextTest {
                         .putSafeTags("keyExchange", "x25519")
                         .build());
         assertThat(metrics.meter(name).getCount()).isOne();
+    }
+
+    @Test
+    void testServerSslEngineTls13KeyUpdateIsNotCountedAsHandshake() throws Exception {
+        TaggedMetricRegistry metrics = new DefaultTaggedMetricRegistry();
+        String contextName = "engine-key-update";
+        SSLEngine server = MetricRegistries.instrument(metrics, newTlsServerContext(), contextName)
+                .createSSLEngine();
+        server.setUseClientMode(false);
+        SSLEngine client = newTlsClientContext().createSSLEngine();
+        client.setUseClientMode(true);
+        SSLParameters params = client.getSSLParameters();
+        params.setProtocols(new String[] {"TLSv1.3"});
+        setNamedGroups(params, new String[] {"x25519"});
+        client.setSSLParameters(params);
+
+        ByteBuffer clientToServer = ByteBuffer.allocate(64 * 1024);
+        ByteBuffer serverToClient = ByteBuffer.allocate(64 * 1024);
+        client.beginHandshake();
+        completeHandshake(client, server, clientToServer, serverToClient);
+        // On an established TLS 1.3 session this sends a KeyUpdate rather than starting a new handshake.
+        server.beginHandshake();
+        completeHandshake(client, server, clientToServer, serverToClient);
+
+        long handshakes = metrics.getMetrics().entrySet().stream()
+                .filter(entry -> entry.getKey().safeName().equals("tls.handshake")
+                        && contextName.equals(entry.getKey().safeTags().get("context")))
+                .mapToLong(entry -> ((Meter) entry.getValue()).getCount())
+                .sum();
+        assertThat(handshakes).isOne();
     }
 
     @Test
