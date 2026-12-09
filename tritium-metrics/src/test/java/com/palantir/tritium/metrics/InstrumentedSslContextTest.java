@@ -416,6 +416,52 @@ final class InstrumentedSslContextTest {
     }
 
     @Test
+    void testServerSslEngineRenegotiationDoesNotReuseInitialKeyExchange() throws Exception {
+        TaggedMetricRegistry metrics = new DefaultTaggedMetricRegistry();
+        String contextName = "engine-renegotiation";
+        SSLEngine server = MetricRegistries.instrument(metrics, newTlsServerContext(), contextName)
+                .createSSLEngine();
+        server.setUseClientMode(false);
+        SSLEngine client = newTlsClientContext().createSSLEngine();
+        client.setUseClientMode(true);
+        SSLParameters params = client.getSSLParameters();
+        params.setProtocols(new String[] {"TLSv1.2"});
+        setNamedGroups(params, new String[] {"x25519"});
+        client.setSSLParameters(params);
+
+        ByteBuffer clientToServer = ByteBuffer.allocate(64 * 1024);
+        ByteBuffer serverToClient = ByteBuffer.allocate(64 * 1024);
+        client.beginHandshake();
+        completeHandshake(client, server, clientToServer, serverToClient);
+        // Server-initiated TLS 1.2 renegotiation: the second handshake's records are encrypted.
+        server.beginHandshake();
+        completeHandshake(client, server, clientToServer, serverToClient);
+
+        boolean hasSessionApi = TlsHandshakeInspector.sessionGetNamedGroupHandle() != null;
+        MetricName initial = findName(
+                metrics,
+                MetricName.builder()
+                        .safeName("tls.handshake")
+                        .putSafeTags("context", contextName)
+                        .putSafeTags("protocol", "TLSv1.2")
+                        .putSafeTags("keyExchange", "x25519")
+                        .build());
+        // Before JDK 28 the renegotiated key exchange is unknown; with getNamedGroup() it is read from the session.
+        assertThat(metrics.meter(initial).getCount()).isEqualTo(hasSessionApi ? 2 : 1);
+        if (!hasSessionApi) {
+            MetricName renegotiated = findName(
+                    metrics,
+                    MetricName.builder()
+                            .safeName("tls.handshake")
+                            .putSafeTags("context", contextName)
+                            .putSafeTags("protocol", "TLSv1.2")
+                            .putSafeTags("keyExchange", "unknown")
+                            .build());
+            assertThat(metrics.meter(renegotiated).getCount()).isOne();
+        }
+    }
+
+    @Test
     void testSslEngineUnwrapNotInstrumented() throws IOException, GeneralSecurityException {
         SSLEngine engine = newServerContext().createSSLEngine();
         assertThat(MetricRegistries.unwrap(engine)).isSameAs(engine);

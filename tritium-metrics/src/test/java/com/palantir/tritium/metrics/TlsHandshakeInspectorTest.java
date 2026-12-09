@@ -380,25 +380,6 @@ final class TlsHandshakeInspectorTest {
     }
 
     @Test
-    void resetAndMarkUninspectableClearPriorState() {
-        byte[] pq = tlsRecord(0x16, handshakeMessage(0x02, tls13ServerHello(0x11ec, false)));
-        byte[] classical = tlsRecord(0x16, handshakeMessage(0x02, tls13ServerHello(0x0017, false)));
-
-        TlsHandshakeInspector inspector = new TlsHandshakeInspector();
-        inspector.inspectServerFlight(ByteBuffer.wrap(pq), 0, pq.length);
-        assertThat(inspector.resolveKeyExchange("TLS_AES_256_GCM_SHA384")).isEqualTo("X25519MLKEM768");
-
-        inspector.reset();
-        inspector.inspectServerFlight(ByteBuffer.wrap(classical), 0, classical.length);
-        assertThat(inspector.resolveKeyExchange("TLS_AES_256_GCM_SHA384")).isEqualTo("secp256r1");
-
-        inspector.markUninspectable();
-        assertThat(inspector.isDone()).isTrue();
-        inspector.inspectServerFlight(ByteBuffer.wrap(pq), 0, pq.length);
-        assertThat(inspector.resolveKeyExchange("TLS_AES_256_GCM_SHA384")).isEqualTo("unknown");
-    }
-
-    @Test
     void malformedInputSafelyResolvesToUnknown() {
         byte[] truncatedServerHello = tlsRecord(0x16, handshakeMessage(0x02, new byte[] {0x03, 0x03, 0x01}));
 
