@@ -304,35 +304,6 @@ final class TlsHandshakeInspector {
         return pos;
     }
 
-    synchronized void reset() {
-        recordHeaderPos = 0;
-        recordContentType = -1;
-        recordHeaderLen = 0;
-        recordRemaining = 0;
-        handshakeHeaderPos = 0;
-        handshakeMsgType = -1;
-        handshakeHeaderLen = 0;
-        handshakeRemaining = 0;
-        resetServerHelloState();
-        skeState = SKE_IGNORE;
-        skeSkipRemaining = 0;
-        skeGroup = 0;
-        sawTls12ServerHello = false;
-        tls12CipherSuite = -1;
-        sawCertificate = false;
-        done = false;
-        keyExchange = null;
-    }
-
-    /**
-     * Marks the current handshake as uninspectable (for example, encrypted TLS 1.2 renegotiation),
-     * clearing any previously observed key exchange so stale values are never reported.
-     */
-    synchronized void markUninspectable() {
-        reset();
-        done = true;
-    }
-
     String resolveKeyExchange(@Nullable String cipherSuite) {
         String observed = keyExchange;
         if (observed != null) {
