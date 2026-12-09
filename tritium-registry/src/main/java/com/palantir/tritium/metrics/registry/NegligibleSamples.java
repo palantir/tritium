@@ -27,14 +27,15 @@ import java.util.Arrays;
  *
  * <p>Samples weighing less than {@link #RELATIVE_WEIGHT_THRESHOLD} of the newest sample (about 20 minutes older with
  * the default alpha) are candidates. Removing weight moves every quantile's rank by at most the removed share of the
- * total weight, but a rank error can still change a value: a reservoir full of old slow samples followed by one fast
- * one would lose its whole p99.9 tail, and its mean, if all of them went. So candidates are removed only while
- * the total evicted weight stays within {@link #EVICTED_WEIGHT_BUDGET} of the weight before eviction, lightest
- * (oldest) first. For a fixed set of samples, deleting this much weight bounds the quantile rank change at 0.001%
- * and the mean change at 0.001% of the value range. Once a full reservoir frees a slot, later admission decisions
- * can differ from a reservoir without eviction. Under steady traffic the samples past the threshold only carry
- * about {@code RELATIVE_WEIGHT_THRESHOLD} of the weight. After a burst followed by a trickle the budget can keep
- * the burst until newer samples outweigh it.
+ * total weight, but a rank error can still change a value. At the default size, even a reservoir full of candidates
+ * carries under 1.6e-5 of the weight (1,027 times the threshold), too little to move p99.9 or p99.99, but a reservoir
+ * full of old slow samples followed by one fast one would lose its p99.999 and some of its mean if all of them went. So
+ * candidates are removed only while the total evicted weight stays within {@link #EVICTED_WEIGHT_BUDGET} of the weight
+ * before eviction, lightest (oldest) first. For a fixed set of samples, deleting this much weight bounds the quantile
+ * rank change at 0.001% and the mean change at 0.001% of the value range. Once a full reservoir frees a slot, later
+ * admission decisions can differ from a reservoir without eviction. Under steady traffic the samples past the threshold
+ * only carry about {@code RELATIVE_WEIGHT_THRESHOLD} of the weight. After a burst followed by a trickle the budget can
+ * keep the burst until newer samples outweigh it.
  *
  * <p>Comparing against the newest sample rather than the clock means an idle reservoir keeps its last samples, and so
  * keeps reporting the same quantiles.
