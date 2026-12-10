@@ -48,8 +48,7 @@ import org.jspecify.annotations.Nullable;
  */
 final class TlsHandshakeInspector {
 
-    static final String KEY_EXCHANGE_PSK = "psk";
-    static final String KEY_EXCHANGE_RESUMED = "resumed";
+    static final String KEY_EXCHANGE_NONE = "none";
     static final String KEY_EXCHANGE_RSA = "rsa";
     static final String KEY_EXCHANGE_UNKNOWN = "unknown";
 
@@ -72,31 +71,20 @@ final class TlsHandshakeInspector {
 
     // ServerHello streaming parser states
     private static final int SH_IGNORE = 0;
-    private static final int SH_LEGACY_VERSION = 1;
-    private static final int SH_RANDOM = 2;
-    private static final int SH_SESSION_ID_LEN = 3;
-    private static final int SH_SKIP_SESSION_ID = 4;
-    private static final int SH_CIPHER_SUITE_0 = 5;
-    private static final int SH_CIPHER_SUITE_1 = 6;
-    private static final int SH_COMPRESSION = 7;
-    private static final int SH_EXTS_LEN_0 = 8;
-    private static final int SH_EXTS_LEN_1 = 9;
-    private static final int SH_EXT_TYPE_0 = 10;
-    private static final int SH_EXT_TYPE_1 = 11;
-    private static final int SH_EXT_LEN_0 = 12;
-    private static final int SH_EXT_LEN_1 = 13;
-    private static final int SH_EXT_VAL_0 = 14;
-    private static final int SH_EXT_VAL_1 = 15;
-    private static final int SH_SKIP_EXT_BODY = 16;
+    private static final int SH_RANDOM = 1;
+    private static final int SH_SESSION_ID_LEN = 2;
+    private static final int SH_CIPHER_SUITE = 3;
+    private static final int SH_COMPRESSION = 4;
+    private static final int SH_EXTS_LEN = 5;
+    private static final int SH_EXT_TYPE = 6;
+    private static final int SH_EXT_LEN = 7;
+    private static final int SH_EXT_VAL = 8;
 
     // ServerKeyExchange streaming parser states
     private static final int SKE_IGNORE = 0;
-    private static final int SKE_PSK_HINT_LEN_0 = 1;
-    private static final int SKE_PSK_HINT_LEN_1 = 2;
-    private static final int SKE_SKIP_PSK_HINT = 3;
-    private static final int SKE_CURVE_TYPE = 4;
-    private static final int SKE_GROUP_0 = 5;
-    private static final int SKE_GROUP_1 = 6;
+    private static final int SKE_PSK_HINT_LEN = 1;
+    private static final int SKE_CURVE_TYPE = 2;
+    private static final int SKE_GROUP = 3;
 
     // RFC 8446 Section 4.1.3: SHA-256("HelloRetryRequest")
     private static final byte[] HELLO_RETRY_REQUEST_RANDOM = {
@@ -132,9 +120,12 @@ final class TlsHandshakeInspector {
     private int handshakeHeaderLen;
     private int handshakeRemaining;
 
+    // Shared streaming parser state for the active handshake message (ServerHello or ServerKeyExchange)
+    private int skipRemaining;
+    private int pendingUint16 = -1;
+
     // ServerHello streaming state
     private int shState = SH_IGNORE;
-    private int shSkipRemaining;
     private int shRandomIdx;
     private boolean shMatchesHrr;
     private boolean shIsHrr;
@@ -143,15 +134,12 @@ final class TlsHandshakeInspector {
     private int shExtsRemaining;
     private int shExtType;
     private int shExtLen;
-    private int shExtVal;
     private boolean shIsTls13;
     private boolean shHasPreSharedKey;
     private int shKeyShareGroup = -1;
 
     // ServerKeyExchange streaming state
     private int skeState = SKE_IGNORE;
-    private int skeSkipRemaining;
-    private int skeGroup;
 
     private boolean sawTls12ServerHello;
     private int tls12CipherSuite = -1;
@@ -222,11 +210,16 @@ final class TlsHandshakeInspector {
             return normalizeNamedGroup(namedGroup);
         }
         if ("TLSv1.3".equals(protocol)) {
-            return KEY_EXCHANGE_PSK;
+            return KEY_EXCHANGE_NONE;
         }
-        if ("TLSv1.2".equals(protocol) && cipherSuite != null && cipherSuite.startsWith("TLS_ECDHE_")) {
-            // Full ECDHE handshakes require a named group. RSA and DHE can lack one without being resumed.
-            return KEY_EXCHANGE_RESUMED;
+        if ("TLSv1.2".equals(protocol) && cipherSuite != null) {
+            if (cipherSuite.startsWith("TLS_ECDHE_")) {
+                // Full ECDHE handshakes require a named group.
+                return KEY_EXCHANGE_NONE;
+            }
+            if (cipherSuite.startsWith("TLS_RSA_")) {
+                return KEY_EXCHANGE_RSA;
+            }
         }
         return KEY_EXCHANGE_UNKNOWN;
     }
@@ -297,31 +290,11 @@ final class TlsHandshakeInspector {
             // In TLS 1.2, ChangeCipherSpec marks the switch to encrypted handshake records.
             // If no Certificate or ServerKeyExchange preceded it, this is an abbreviated resumption.
             if (!sawCertificate && keyExchange == null) {
-                keyExchange = KEY_EXCHANGE_RESUMED;
+                keyExchange = KEY_EXCHANGE_NONE;
             }
             done = true;
         }
         return pos;
-    }
-
-    synchronized void reset() {
-        recordHeaderPos = 0;
-        recordContentType = -1;
-        recordHeaderLen = 0;
-        recordRemaining = 0;
-        handshakeHeaderPos = 0;
-        handshakeMsgType = -1;
-        handshakeHeaderLen = 0;
-        handshakeRemaining = 0;
-        resetServerHelloState();
-        skeState = SKE_IGNORE;
-        skeSkipRemaining = 0;
-        skeGroup = 0;
-        sawTls12ServerHello = false;
-        tls12CipherSuite = -1;
-        sawCertificate = false;
-        done = false;
-        keyExchange = null;
     }
 
     /**
@@ -329,7 +302,9 @@ final class TlsHandshakeInspector {
      * clearing any previously observed key exchange so stale values are never reported.
      */
     synchronized void markUninspectable() {
-        reset();
+        keyExchange = null;
+        sawTls12ServerHello = false;
+        sawCertificate = false;
         done = true;
     }
 
@@ -401,18 +376,18 @@ final class TlsHandshakeInspector {
     }
 
     private void startHandshakeMessage(int msgType) {
+        skipRemaining = 0;
+        pendingUint16 = -1;
         if (msgType == HANDSHAKE_SERVER_HELLO) {
             resetServerHelloState();
-            shState = SH_LEGACY_VERSION;
-            shSkipRemaining = 2;
+            shState = SH_RANDOM;
+            skipRemaining = 2; // legacy_version(2)
             shMatchesHrr = true;
         } else if (msgType == HANDSHAKE_CERTIFICATE) {
             sawCertificate = true;
         } else if (msgType == HANDSHAKE_SERVER_KEY_EXCHANGE) {
-            skeSkipRemaining = 0;
-            skeGroup = 0;
             if (isEcdhePskCipherSuite(tls12CipherSuite)) {
-                skeState = SKE_PSK_HINT_LEN_0;
+                skeState = SKE_PSK_HINT_LEN;
             } else if (isEcdheCipherSuite(tls12CipherSuite)) {
                 skeState = SKE_CURVE_TYPE;
             } else {
@@ -450,7 +425,6 @@ final class TlsHandshakeInspector {
 
     private void resetServerHelloState() {
         shState = SH_IGNORE;
-        shSkipRemaining = 0;
         shRandomIdx = 0;
         shMatchesHrr = false;
         shIsHrr = false;
@@ -459,7 +433,6 @@ final class TlsHandshakeInspector {
         shExtsRemaining = 0;
         shExtType = 0;
         shExtLen = 0;
-        shExtVal = 0;
         shIsTls13 = false;
         shHasPreSharedKey = false;
         shKeyShareGroup = -1;
@@ -468,180 +441,120 @@ final class TlsHandshakeInspector {
     private void feedServerHelloBytes(ByteBuffer buffer, int start, int end) {
         int pos = start;
         while (pos < end && shState != SH_IGNORE) {
-            switch (shState) {
-                case SH_LEGACY_VERSION -> {
-                    int skip = Math.min(end - pos, shSkipRemaining);
-                    pos += skip;
-                    shSkipRemaining -= skip;
-                    if (shSkipRemaining == 0) {
-                        shState = SH_RANDOM;
-                    }
-                }
-                case SH_RANDOM -> {
-                    byte nextByte = buffer.get(pos++);
-                    if (nextByte != HELLO_RETRY_REQUEST_RANDOM[shRandomIdx]) {
-                        shMatchesHrr = false;
-                    }
-                    shRandomIdx++;
-                    if (shRandomIdx == HELLO_RETRY_REQUEST_RANDOM.length) {
-                        if (shMatchesHrr) {
-                            shIsHrr = true;
-                            shState = SH_IGNORE;
-                        } else {
-                            shState = SH_SESSION_ID_LEN;
-                        }
-                    }
-                }
-                case SH_SESSION_ID_LEN -> {
-                    int sessionIdLen = buffer.get(pos++) & 0xFF;
-                    if (sessionIdLen > 0) {
-                        shSkipRemaining = sessionIdLen;
-                        shState = SH_SKIP_SESSION_ID;
-                    } else {
-                        shState = SH_CIPHER_SUITE_0;
-                    }
-                }
-                case SH_SKIP_SESSION_ID -> {
-                    int skip = Math.min(end - pos, shSkipRemaining);
-                    pos += skip;
-                    shSkipRemaining -= skip;
-                    if (shSkipRemaining == 0) {
-                        shState = SH_CIPHER_SUITE_0;
-                    }
-                }
-                case SH_CIPHER_SUITE_0 -> {
-                    shCipherSuite = (buffer.get(pos++) & 0xFF) << 8;
-                    shState = SH_CIPHER_SUITE_1;
-                }
-                case SH_CIPHER_SUITE_1 -> {
-                    shCipherSuite |= buffer.get(pos++) & 0xFF;
-                    shState = SH_COMPRESSION;
-                }
-                case SH_COMPRESSION -> {
-                    pos++;
-                    shHeaderComplete = true;
-                    shState = SH_EXTS_LEN_0;
-                }
-                case SH_EXTS_LEN_0 -> {
-                    shExtsRemaining = (buffer.get(pos++) & 0xFF) << 8;
-                    shState = SH_EXTS_LEN_1;
-                }
-                case SH_EXTS_LEN_1 -> {
-                    shExtsRemaining |= buffer.get(pos++) & 0xFF;
-                    shState = shExtsRemaining >= 4 ? SH_EXT_TYPE_0 : SH_IGNORE;
-                }
-                case SH_EXT_TYPE_0 -> {
-                    shExtType = (buffer.get(pos++) & 0xFF) << 8;
-                    shExtsRemaining--;
-                    shState = SH_EXT_TYPE_1;
-                }
-                case SH_EXT_TYPE_1 -> {
-                    shExtType |= buffer.get(pos++) & 0xFF;
-                    shExtsRemaining--;
-                    shState = SH_EXT_LEN_0;
-                }
-                case SH_EXT_LEN_0 -> {
-                    shExtLen = (buffer.get(pos++) & 0xFF) << 8;
-                    shExtsRemaining--;
-                    shState = SH_EXT_LEN_1;
-                }
-                case SH_EXT_LEN_1 -> {
-                    shExtLen |= buffer.get(pos++) & 0xFF;
-                    shExtsRemaining--;
-                    if (shExtLen > shExtsRemaining) {
-                        shState = SH_IGNORE;
-                    } else if ((shExtType == EXT_SUPPORTED_VERSIONS && shExtLen == 2)
-                            || (shExtType == EXT_KEY_SHARE && shExtLen >= 2)) {
-                        shState = SH_EXT_VAL_0;
-                    } else {
-                        if (shExtType == EXT_PRE_SHARED_KEY) {
-                            shHasPreSharedKey = true;
-                        }
-                        if (shExtLen == 0) {
-                            shState = shExtsRemaining >= 4 ? SH_EXT_TYPE_0 : SH_IGNORE;
-                        } else {
-                            shSkipRemaining = shExtLen;
-                            shExtsRemaining -= shExtLen;
-                            shState = SH_SKIP_EXT_BODY;
-                        }
-                    }
-                }
-                case SH_EXT_VAL_0 -> {
-                    shExtVal = (buffer.get(pos++) & 0xFF) << 8;
-                    shExtsRemaining--;
-                    shExtLen--;
-                    shState = SH_EXT_VAL_1;
-                }
-                case SH_EXT_VAL_1 -> {
-                    shExtVal |= buffer.get(pos++) & 0xFF;
-                    shExtsRemaining--;
-                    shExtLen--;
-                    if (shExtType == EXT_SUPPORTED_VERSIONS) {
-                        shIsTls13 = shExtVal == TLS_1_3_VERSION;
-                    } else if (shExtType == EXT_KEY_SHARE) {
-                        shKeyShareGroup = shExtVal;
-                    }
-                    if (shExtLen > 0) {
-                        shSkipRemaining = shExtLen;
-                        shExtsRemaining -= shExtLen;
-                        shState = SH_SKIP_EXT_BODY;
-                    } else {
-                        shState = shExtsRemaining >= 4 ? SH_EXT_TYPE_0 : SH_IGNORE;
-                    }
-                }
-                case SH_SKIP_EXT_BODY -> {
-                    int skip = Math.min(end - pos, shSkipRemaining);
-                    pos += skip;
-                    shSkipRemaining -= skip;
-                    if (shSkipRemaining == 0) {
-                        shState = shExtsRemaining >= 4 ? SH_EXT_TYPE_0 : SH_IGNORE;
-                    }
-                }
-                default -> shState = SH_IGNORE;
+            if (skipRemaining > 0) {
+                int skip = Math.min(end - pos, skipRemaining);
+                pos += skip;
+                skipRemaining -= skip;
+                continue;
             }
+            if (shState == SH_RANDOM) {
+                feedServerHelloRandomByte(buffer.get(pos++));
+            } else if (shState == SH_SESSION_ID_LEN) {
+                skipRemaining = buffer.get(pos++) & 0xFF;
+                shState = SH_CIPHER_SUITE;
+            } else if (shState == SH_COMPRESSION) {
+                pos++;
+                shHeaderComplete = true;
+                shState = SH_EXTS_LEN;
+            } else {
+                int nextByte = buffer.get(pos++) & 0xFF;
+                if (pendingUint16 < 0) {
+                    pendingUint16 = nextByte;
+                } else {
+                    int value = (pendingUint16 << 8) | nextByte;
+                    pendingUint16 = -1;
+                    onServerHelloUint16(value);
+                }
+            }
+        }
+    }
+
+    private void feedServerHelloRandomByte(byte nextByte) {
+        if (nextByte != HELLO_RETRY_REQUEST_RANDOM[shRandomIdx++]) {
+            shMatchesHrr = false;
+        }
+        if (shRandomIdx == HELLO_RETRY_REQUEST_RANDOM.length) {
+            shIsHrr = shMatchesHrr;
+            shState = shMatchesHrr ? SH_IGNORE : SH_SESSION_ID_LEN;
+        }
+    }
+
+    private void onServerHelloUint16(int value) {
+        switch (shState) {
+            case SH_CIPHER_SUITE -> {
+                shCipherSuite = value;
+                shState = SH_COMPRESSION;
+            }
+            case SH_EXTS_LEN -> {
+                shExtsRemaining = value;
+                shState = value >= 4 ? SH_EXT_TYPE : SH_IGNORE;
+            }
+            case SH_EXT_TYPE -> {
+                shExtType = value;
+                shExtsRemaining -= 2;
+                shState = SH_EXT_LEN;
+            }
+            case SH_EXT_LEN -> onServerHelloExtensionLength(value);
+            case SH_EXT_VAL -> {
+                if (shExtType == EXT_SUPPORTED_VERSIONS) {
+                    shIsTls13 = value == TLS_1_3_VERSION;
+                } else if (shExtType == EXT_KEY_SHARE) {
+                    shKeyShareGroup = value;
+                }
+                skipRemaining = shExtLen - 2;
+                shState = shExtsRemaining >= 4 ? SH_EXT_TYPE : SH_IGNORE;
+            }
+            default -> shState = SH_IGNORE;
+        }
+    }
+
+    private void onServerHelloExtensionLength(int extLen) {
+        shExtLen = extLen;
+        shExtsRemaining -= 2;
+        if (extLen > shExtsRemaining) {
+            shState = SH_IGNORE;
+            return;
+        }
+        shExtsRemaining -= extLen;
+        if (shExtType == EXT_PRE_SHARED_KEY) {
+            shHasPreSharedKey = true;
+        }
+        if ((shExtType == EXT_SUPPORTED_VERSIONS && extLen == 2) || (shExtType == EXT_KEY_SHARE && extLen >= 2)) {
+            shState = SH_EXT_VAL;
+        } else {
+            skipRemaining = extLen;
+            shState = shExtsRemaining >= 4 ? SH_EXT_TYPE : SH_IGNORE;
         }
     }
 
     private void feedServerKeyExchangeBytes(ByteBuffer buffer, int start, int end) {
         int pos = start;
         while (pos < end && !done && skeState != SKE_IGNORE) {
-            switch (skeState) {
-                case SKE_PSK_HINT_LEN_0 -> {
-                    skeSkipRemaining = (buffer.get(pos++) & 0xFF) << 8;
-                    skeState = SKE_PSK_HINT_LEN_1;
-                }
-                case SKE_PSK_HINT_LEN_1 -> {
-                    skeSkipRemaining |= buffer.get(pos++) & 0xFF;
-                    skeState = skeSkipRemaining > 0 ? SKE_SKIP_PSK_HINT : SKE_CURVE_TYPE;
-                }
-                case SKE_SKIP_PSK_HINT -> {
-                    int skip = Math.min(end - pos, skeSkipRemaining);
-                    pos += skip;
-                    skeSkipRemaining -= skip;
-                    if (skeSkipRemaining == 0) {
-                        skeState = SKE_CURVE_TYPE;
-                    }
-                }
-                case SKE_CURVE_TYPE -> {
-                    // RFC 8422 Section 5.4: ServerECDHParams starts with curve_type(1) = named_curve(3), namedcurve(2)
-                    if ((buffer.get(pos++) & 0xFF) == EC_CURVE_TYPE_NAMED_CURVE) {
-                        skeState = SKE_GROUP_0;
-                    } else {
-                        skeState = SKE_IGNORE;
-                        done = true;
-                    }
-                }
-                case SKE_GROUP_0 -> {
-                    skeGroup = (buffer.get(pos++) & 0xFF) << 8;
-                    skeState = SKE_GROUP_1;
-                }
-                case SKE_GROUP_1 -> {
-                    skeGroup |= buffer.get(pos++) & 0xFF;
-                    keyExchange = namedGroupName(skeGroup);
+            if (skipRemaining > 0) {
+                int skip = Math.min(end - pos, skipRemaining);
+                pos += skip;
+                skipRemaining -= skip;
+                continue;
+            }
+            int nextByte = buffer.get(pos++) & 0xFF;
+            if (skeState == SKE_CURVE_TYPE) {
+                // RFC 8422 Section 5.4: ServerECDHParams starts with curve_type(1) = named_curve(3), namedcurve(2)
+                if (nextByte == EC_CURVE_TYPE_NAMED_CURVE) {
+                    skeState = SKE_GROUP;
+                } else {
                     skeState = SKE_IGNORE;
                     done = true;
                 }
-                default -> {
+            } else if (pendingUint16 < 0) {
+                pendingUint16 = nextByte;
+            } else {
+                int value = (pendingUint16 << 8) | nextByte;
+                pendingUint16 = -1;
+                if (skeState == SKE_PSK_HINT_LEN) {
+                    skipRemaining = value;
+                    skeState = SKE_CURVE_TYPE;
+                } else {
+                    keyExchange = namedGroupName(value);
                     skeState = SKE_IGNORE;
                     done = true;
                 }
@@ -653,7 +566,7 @@ final class TlsHandshakeInspector {
         if (keyShareGroup >= 0) {
             keyExchange = namedGroupName(keyShareGroup);
         } else if (hasPreSharedKey) {
-            keyExchange = KEY_EXCHANGE_PSK;
+            keyExchange = KEY_EXCHANGE_NONE;
         } else {
             keyExchange = KEY_EXCHANGE_UNKNOWN;
         }

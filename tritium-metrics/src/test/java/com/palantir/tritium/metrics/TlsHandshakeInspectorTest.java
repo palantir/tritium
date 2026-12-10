@@ -49,6 +49,7 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.stubbing.Answer;
 
 final class TlsHandshakeInspectorTest {
 
@@ -100,7 +101,7 @@ final class TlsHandshakeInspectorTest {
         byte[] purePsk = tlsRecord(0x16, handshakeMessage(0x02, tls13ServerHello(-1, true)));
         TlsHandshakeInspector pskOnly = new TlsHandshakeInspector();
         pskOnly.inspectServerFlight(ByteBuffer.wrap(purePsk), 0, purePsk.length);
-        assertThat(pskOnly.resolveKeyExchange("TLS_AES_128_GCM_SHA256")).isEqualTo("psk");
+        assertThat(pskOnly.resolveKeyExchange("TLS_AES_128_GCM_SHA256")).isEqualTo("none");
 
         byte[] pskDhe = tlsRecord(0x16, handshakeMessage(0x02, tls13ServerHello(0x11ec, true)));
         TlsHandshakeInspector withDhe = new TlsHandshakeInspector();
@@ -212,10 +213,10 @@ final class TlsHandshakeInspectorTest {
             when(session.getCipherSuite()).thenReturn("TLS_AES_256_GCM_SHA384");
             when(session.getProtocol()).thenReturn("TLSv1.3");
 
-            // First call: BUFFER_UNDERFLOW consuming 0 bytes (must not double-count on retry).
-            // Second call: consumes the ServerHello and overwrites the source buffer in place.
+            // First call on partial input: BUFFER_UNDERFLOW consuming 0 bytes (must not double-count on retry).
+            // Next call: consumes the ServerHello and overwrites the source buffer in place.
             int currentOverload = overload;
-            when(delegate.unwrap(any(ByteBuffer.class), any(ByteBuffer.class))).thenAnswer(inv -> {
+            Answer<SSLEngineResult> mutatingUnwrap = inv -> {
                 ByteBuffer src = inv.getArgument(0);
                 if (src.remaining() < serverHello.length) {
                     return new SSLEngineResult(Status.BUFFER_UNDERFLOW, HandshakeStatus.NEED_UNWRAP, 0, 0);
@@ -226,27 +227,12 @@ final class TlsHandshakeInspectorTest {
                 }
                 src.position(start + serverHello.length);
                 return new SSLEngineResult(Status.OK, HandshakeStatus.FINISHED, serverHello.length, 0);
-            });
+            };
+            when(delegate.unwrap(any(ByteBuffer.class), any(ByteBuffer.class))).thenAnswer(mutatingUnwrap);
             when(delegate.unwrap(any(ByteBuffer.class), any(ByteBuffer[].class)))
-                    .thenAnswer(inv -> {
-                        ByteBuffer src = inv.getArgument(0);
-                        int start = src.position();
-                        for (int i = 0; i < serverHello.length; i++) {
-                            src.put(start + i, (byte) 0xFF);
-                        }
-                        src.position(start + serverHello.length);
-                        return new SSLEngineResult(Status.OK, HandshakeStatus.FINISHED, serverHello.length, 0);
-                    });
+                    .thenAnswer(mutatingUnwrap);
             when(delegate.unwrap(any(ByteBuffer.class), any(ByteBuffer[].class), anyInt(), anyInt()))
-                    .thenAnswer(inv -> {
-                        ByteBuffer src = inv.getArgument(0);
-                        int start = src.position();
-                        for (int i = 0; i < serverHello.length; i++) {
-                            src.put(start + i, (byte) 0xFF);
-                        }
-                        src.position(start + serverHello.length);
-                        return new SSLEngineResult(Status.OK, HandshakeStatus.FINISHED, serverHello.length, 0);
-                    });
+                    .thenAnswer(mutatingUnwrap);
 
             SSLEngine instrumented = new InstrumentedSslEngine(
                     delegate,
@@ -255,15 +241,18 @@ final class TlsHandshakeInspectorTest {
                     null,
                     new AtomicReference<>(SessionApiSupport.UNKNOWN));
 
+            ByteBuffer partial = ByteBuffer.wrap(Arrays.copyOf(serverHello, 10));
+            ByteBuffer full = ByteBuffer.wrap(serverHello.clone());
             ByteBuffer dst = ByteBuffer.allocate(64);
             if (currentOverload == 0) {
-                ByteBuffer partial = ByteBuffer.wrap(Arrays.copyOf(serverHello, 10));
                 instrumented.unwrap(partial, dst);
-                instrumented.unwrap(ByteBuffer.wrap(serverHello.clone()), dst);
+                instrumented.unwrap(full, dst);
             } else if (currentOverload == 1) {
-                instrumented.unwrap(ByteBuffer.wrap(serverHello.clone()), new ByteBuffer[] {dst});
+                instrumented.unwrap(partial, new ByteBuffer[] {dst});
+                instrumented.unwrap(full, new ByteBuffer[] {dst});
             } else {
-                instrumented.unwrap(ByteBuffer.wrap(serverHello.clone()), new ByteBuffer[] {dst}, 0, 1);
+                instrumented.unwrap(partial, new ByteBuffer[] {dst}, 0, 1);
+                instrumented.unwrap(full, new ByteBuffer[] {dst}, 0, 1);
             }
 
             assertThat(metrics.getMetrics()).hasSize(1);
@@ -362,7 +351,7 @@ final class TlsHandshakeInspectorTest {
         inspector.inspectServerFlight(ByteBuffer.wrap(ccs), 0, ccs.length);
 
         assertThat(inspector.resolveKeyExchange("TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"))
-                .isEqualTo("resumed");
+                .isEqualTo("none");
     }
 
     @Test
@@ -380,17 +369,12 @@ final class TlsHandshakeInspectorTest {
     }
 
     @Test
-    void resetAndMarkUninspectableClearPriorState() {
+    void markUninspectableClearsPriorState() {
         byte[] pq = tlsRecord(0x16, handshakeMessage(0x02, tls13ServerHello(0x11ec, false)));
-        byte[] classical = tlsRecord(0x16, handshakeMessage(0x02, tls13ServerHello(0x0017, false)));
 
         TlsHandshakeInspector inspector = new TlsHandshakeInspector();
         inspector.inspectServerFlight(ByteBuffer.wrap(pq), 0, pq.length);
         assertThat(inspector.resolveKeyExchange("TLS_AES_256_GCM_SHA384")).isEqualTo("X25519MLKEM768");
-
-        inspector.reset();
-        inspector.inspectServerFlight(ByteBuffer.wrap(classical), 0, classical.length);
-        assertThat(inspector.resolveKeyExchange("TLS_AES_256_GCM_SHA384")).isEqualTo("secp256r1");
 
         inspector.markUninspectable();
         assertThat(inspector.isDone()).isTrue();
@@ -435,7 +419,7 @@ final class TlsHandshakeInspectorTest {
 
         when(session.getNamedGroup()).thenReturn(null);
         assertThat(TlsHandshakeInspector.resolveFromSession(session, "TLSv1.3", "TLS_AES_256_GCM_SHA384", handle))
-                .isEqualTo("psk");
+                .isEqualTo("none");
         assertThat(TlsHandshakeInspector.resolveFromSession(
                         session, "TLSv1.1", "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", handle))
                 .isEqualTo("unknown");
@@ -452,9 +436,9 @@ final class TlsHandshakeInspectorTest {
 
     @ParameterizedTest
     @CsvSource({
-        "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, resumed",
+        "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, none",
         "TLS_DHE_RSA_WITH_AES_256_GCM_SHA384, unknown",
-        "TLS_RSA_WITH_AES_256_GCM_SHA384, unknown"
+        "TLS_RSA_WITH_AES_256_GCM_SHA384, rsa"
     })
     void resolvesTls12SessionWithoutNamedGroup(String cipherSuite, String expected) throws Exception {
         FakeJdk28Session session = mock(FakeJdk28Session.class);
@@ -479,9 +463,9 @@ final class TlsHandshakeInspectorTest {
         "TLSv1.3, X25519MLKEM768, false",
         "TLSv1.3, MLKEM768, false",
         "TLSv1.3, x25519, true",
-        "TLSv1.3, psk, true",
+        "TLSv1.3, none, true",
         "TLSv1.3, unknown, false",
-        "TLSv1.2, resumed, true"
+        "TLSv1.2, none, true"
     })
     void logsOnlyKnownNonPostQuantumHandshakes(String protocol, String keyExchange, boolean expected) {
         assertThat(NonPostQuantumHandshake.shouldLog(protocol, keyExchange)).isEqualTo(expected);

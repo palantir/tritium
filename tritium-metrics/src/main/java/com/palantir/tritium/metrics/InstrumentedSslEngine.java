@@ -416,7 +416,15 @@ final class InstrumentedSslEngine extends SSLEngine {
                     String cipherSuite = session.getCipherSuite();
                     String protocol = session.getProtocol();
                     String keyExchange = resolveKeyExchange(session, protocol, cipherSuite);
-                    HandshakeInstrumentation.record(metrics, name, session, cipherSuite, protocol, keyExchange);
+                    HandshakeInstrumentation.record(
+                            metrics,
+                            name,
+                            session,
+                            engine.getPeerHost(),
+                            engine.getPeerPort(),
+                            cipherSuite,
+                            protocol,
+                            keyExchange);
                 }
             } catch (RuntimeException e) {
                 log.warn("Failed to record handshake metrics", e);

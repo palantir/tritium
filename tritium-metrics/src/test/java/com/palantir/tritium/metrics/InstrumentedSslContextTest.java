@@ -372,7 +372,7 @@ final class InstrumentedSslContextTest {
                                 .putSafeTags("context", contextName)
                                 .putSafeTags("cipher", ENABLED_CIPHER)
                                 .putSafeTags("protocol", ENABLED_PROTOCOL)
-                                .putSafeTags("keyExchange", "resumed")
+                                .putSafeTags("keyExchange", "none")
                                 .build());
                 assertThat(metrics.meter(initial).getCount()).isOne();
                 assertThat(metrics.meter(resumed).getCount()).isOne();

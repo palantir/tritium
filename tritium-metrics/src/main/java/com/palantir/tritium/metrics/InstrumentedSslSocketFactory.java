@@ -119,10 +119,15 @@ final class InstrumentedSslSocketFactory extends SSLSocketFactory {
         // SSLSocket does not expose raw handshake records.
         return event -> {
             SSLSession session = event.getSession();
+            SSLSocket socket = event.getSocket();
+            InetAddress peerAddress = socket != null ? socket.getInetAddress() : null;
+            String peerHost = peerAddress != null ? peerAddress.getHostAddress() : null;
+            int peerPort = socket != null ? socket.getPort() : -1;
             String cipherSuite = event.getCipherSuite();
             String protocol = session.getProtocol();
             String keyExchange = TlsHandshakeInspector.resolveFromSession(session, protocol, cipherSuite);
-            HandshakeInstrumentation.record(metrics, name, session, cipherSuite, protocol, keyExchange);
+            HandshakeInstrumentation.record(
+                    metrics, name, session, peerHost, peerPort, cipherSuite, protocol, keyExchange);
         };
     }
 }

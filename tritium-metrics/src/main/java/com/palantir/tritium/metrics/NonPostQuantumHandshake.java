@@ -41,7 +41,13 @@ final class NonPostQuantumHandshake {
     private static final SafeLogger log = SafeLoggerFactory.get(NonPostQuantumHandshake.class);
 
     static void maybeLog(
-            String contextName, SSLSession session, String cipherSuite, String protocol, String keyExchange) {
+            String contextName,
+            SSLSession session,
+            @Nullable String peerHost,
+            int peerPort,
+            String cipherSuite,
+            String protocol,
+            String keyExchange) {
         if (!log.isDebugEnabled() || !shouldLog(protocol, keyExchange)) {
             return;
         }
@@ -51,8 +57,8 @@ final class NonPostQuantumHandshake {
                 SafeArg.of("cipherSuite", cipherSuite),
                 SafeArg.of("protocol", protocol),
                 SafeArg.of("keyExchange", keyExchange),
-                UnsafeArg.of("peerHost", session.getPeerHost()),
-                UnsafeArg.of("peerPort", session.getPeerPort()),
+                UnsafeArg.of("peerHost", peerHost),
+                UnsafeArg.of("peerPort", peerPort),
                 UnsafeArg.of("peerPrincipal", getPeerPrincipalName(session)),
                 UnsafeArg.of("requestedServerNames", getRequestedServerNames(session)));
     }
