@@ -51,8 +51,19 @@ namespaces:
     metrics:
       handshake:
         type: meter
-        tags: [context, cipher, protocol]
-        docs: Measures the rate of TLS handshake by SSLContext, cipher suite, and TLS protocol. A high rate of handshake suggests that clients are not properly reusing connections, which results in additional CPU overhead and round trips.
+        tags:
+          - context
+          - cipher
+          - protocol
+          - name: keyExchange
+            docs: The negotiated key exchange named group, for example `x25519`, `secp256r1`, or the post-quantum
+              hybrid `X25519MLKEM768`. Other values are `none` (no new key exchange occurred, such as TLS 1.3
+              PSK-only resumption without a key share or TLS 1.2 session resumption), `rsa` (TLS 1.2 static RSA),
+              and `unknown` when the key exchange cannot be determined. Before JDK 28, `unknown` includes all
+              SSLSocket handshakes and renegotiations. From JDK 28, it includes TLS providers that do not implement
+              `ExtendedSSLSession.getNamedGroup()`, and TLS 1.2 DHE sessions without a named group, where the API
+              cannot distinguish a full handshake from resumption.
+        docs: Measures the rate of TLS handshake by SSLContext, cipher suite, TLS protocol, and key exchange. A high rate of handshake suggests that clients are not properly reusing connections, which results in additional CPU overhead and round trips.
   executor:
     docs: Executor metrics.
     metrics:
