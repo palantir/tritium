@@ -22,7 +22,7 @@ com.palantir.delegate.processors:delegate-processor:2.15.0 (1 constraints: 3a053
 
 com.palantir.goethe:goethe:0.32.0 (1 constraints: 011645da)
 
-com.palantir.javapoet:javapoet:0.23.0 (3 constraints: 2b27b61e)
+com.palantir.javapoet:javapoet:0.24.0 (3 constraints: 2c271a1f)
 
 com.palantir.jvm.diagnostics:jvm-diagnostics:0.21.0 (1 constraints: 35052a3b)
 
