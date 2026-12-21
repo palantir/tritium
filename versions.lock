@@ -26,15 +26,15 @@ com.palantir.javapoet:javapoet:0.24.0 (3 constraints: 2c271a1f)
 
 com.palantir.jvm.diagnostics:jvm-diagnostics:0.21.0 (1 constraints: 35052a3b)
 
-com.palantir.safe-logging:logger:3.22.0 (3 constraints: 2825a140)
+com.palantir.safe-logging:logger:3.23.0 (3 constraints: 29250041)
 
-com.palantir.safe-logging:logger-slf4j:3.22.0 (1 constraints: 320e9150)
+com.palantir.safe-logging:logger-slf4j:3.23.0 (1 constraints: 330e9450)
 
-com.palantir.safe-logging:logger-spi:3.22.0 (2 constraints: 731e78b0)
+com.palantir.safe-logging:logger-spi:3.23.0 (2 constraints: 751eaeb0)
 
-com.palantir.safe-logging:preconditions:3.22.0 (4 constraints: 8339e92b)
+com.palantir.safe-logging:preconditions:3.23.0 (4 constraints: 8539aa2c)
 
-com.palantir.safe-logging:safe-logging:3.22.0 (7 constraints: 906891a5)
+com.palantir.safe-logging:safe-logging:3.23.0 (7 constraints: 956891a8)
 
 com.palantir.tracing:tracing:6.44.0 (1 constraints: 40055f3b)
 
@@ -70,7 +70,7 @@ com.google.testing.compile:compile-testing:0.24.0 (1 constraints: 3805333b)
 
 com.google.truth:truth:1.4.5 (1 constraints: 1d1219fb)
 
-com.palantir.safe-logging:preconditions-assertj:3.22.0 (1 constraints: 39053f3b)
+com.palantir.safe-logging:preconditions-assertj:3.23.0 (1 constraints: 3a05423b)
 
 com.squareup.okhttp3:okhttp-jvm:5.3.2 (1 constraints: 0c050f36)
 
