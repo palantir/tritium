@@ -46,7 +46,7 @@ io.dropwizard.metrics:metrics-core:4.2.40 (2 constraints: 29140888)
 
 io.dropwizard.metrics:metrics-jvm:4.2.40 (1 constraints: 3c05453b)
 
-net.bytebuddy:byte-buddy:1.18.17 (4 constraints: d72b4a8f)
+net.bytebuddy:byte-buddy:1.18.18 (4 constraints: d82bbd8f)
 
 org.hdrhistogram:HdrHistogram:2.2.2 (1 constraints: 0805fd35)
 
@@ -96,7 +96,7 @@ io.undertow:undertow-core:2.3.27.Final (1 constraints: 58074e61)
 
 junit:junit:4.13.2 (2 constraints: de1ce71a)
 
-net.bytebuddy:byte-buddy-agent:1.18.17 (2 constraints: 121b0078)
+net.bytebuddy:byte-buddy-agent:1.18.18 (2 constraints: 121b0078)
 
 net.sf.jopt-simple:jopt-simple:5.0.4 (1 constraints: be0ad6cc)
 
