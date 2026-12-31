@@ -33,6 +33,7 @@ import com.palantir.logsafe.exceptions.SafeIllegalArgumentException;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import org.jspecify.annotations.NonNull;
@@ -133,12 +134,16 @@ public abstract class AbstractTaggedMetricRegistry implements TaggedMetricRegist
 
     @Override
     public final void registerWithReplacement(MetricName metricName, Gauge<?> gauge) {
-        Metric existing = registry.put(metricName, gauge);
-        if (existing instanceof Gauge) {
+        // Validate before publishing, but keep logging and exception construction outside the map lock.
+        AtomicReference<Metric> previous = new AtomicReference<>();
+        registry.merge(metricName, gauge, (existing, replacement) -> {
+            previous.set(existing);
+            return existing instanceof Gauge<?> ? replacement : existing;
+        });
+        Metric existing = previous.get();
+        if (existing instanceof Gauge<?>) {
             log.get().debug("Removed previously registered gauge", SafeArg.of("metricName", metricName));
         } else if (existing != null) {
-            // Existing should be a gauge
-            registry.replace(metricName, existing);
             throw invalidMetric(metricName, gauge.getClass(), existing);
         }
     }
