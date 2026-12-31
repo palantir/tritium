@@ -49,10 +49,14 @@ public abstract class AbstractTaggedMetricRegistry implements TaggedMetricRegist
     private final Map<MetricName, Metric> registry = new ConcurrentHashMap<>();
     private final Map<Map.Entry<String, String>, TaggedMetricSet> taggedRegistries = new ConcurrentHashMap<>();
     private final Supplier<Reservoir> reservoirSupplier;
+    private final Supplier<Histogram> defaultHistogramSupplier;
+    private final Supplier<Timer> defaultTimerSupplier;
 
     @SuppressWarnings("PublicConstructorForAbstractClass") // public API (e.g. used by Dialogue TaggedMetrics)
     public AbstractTaggedMetricRegistry(Supplier<Reservoir> reservoirSupplier) {
         this.reservoirSupplier = checkNotNull(reservoirSupplier, "reservoirSupplier");
+        this.defaultHistogramSupplier = () -> new Histogram(createReservoir());
+        this.defaultTimerSupplier = () -> new Timer(createReservoir());
     }
 
     /**
@@ -74,7 +78,7 @@ public abstract class AbstractTaggedMetricRegistry implements TaggedMetricRegist
     @NonNull
     @SuppressWarnings("NoFunctionalReturnType") // metric factory
     protected Supplier<Histogram> histogramSupplier() {
-        return () -> new Histogram(createReservoir());
+        return defaultHistogramSupplier;
     }
 
     /**
@@ -96,7 +100,7 @@ public abstract class AbstractTaggedMetricRegistry implements TaggedMetricRegist
     @NonNull
     @SuppressWarnings("NoFunctionalReturnType") // metric factory
     protected Supplier<Timer> timerSupplier() {
-        return () -> new Timer(createReservoir());
+        return defaultTimerSupplier;
     }
 
     /**
