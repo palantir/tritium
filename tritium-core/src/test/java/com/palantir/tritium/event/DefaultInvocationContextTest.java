@@ -18,6 +18,7 @@ package com.palantir.tritium.event;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.lang.reflect.Method;
 import org.junit.jupiter.api.Test;
 
 final class DefaultInvocationContextTest {
@@ -38,5 +39,31 @@ final class DefaultInvocationContextTest {
                 .contains("method")
                 .doesNotContain("args")
                 .doesNotContain("testArgument");
+    }
+
+    @Test
+    void nullAndEmptyArgumentsHaveNoElements() throws Exception {
+        Method method = Object.class.getMethod("toString");
+        assertThat(DefaultInvocationContext.of(this, method, null).getArgs()).isEmpty();
+        assertThat(DefaultInvocationContext.of(this, method, new Object[0]).getArgs()).isEmpty();
+    }
+
+    @Test
+    void typedEmptyArrayIsClonedWithItsRuntimeType() throws Exception {
+        String[] args = new String[0];
+        InvocationContext context = DefaultInvocationContext.of(this, Object.class.getMethod("toString"), args);
+        assertThat(context.getArgs()).isNotSameAs(args).isExactlyInstanceOf(String[].class).isEmpty();
+    }
+
+    @Test
+    void populatedArgumentsAreIsolatedFromLaterMutations() throws Exception {
+        Object[] args = {"before", null};
+        Method method = String.class.getMethod("replace", CharSequence.class, CharSequence.class);
+        InvocationContext context = DefaultInvocationContext.of("before", method, args);
+
+        args[0] = "after";
+        assertThat(context.getArgs()).containsExactly("before", null);
+        context.getArgs()[1] = "change";
+        assertThat(args).containsExactly("after", null);
     }
 }
