@@ -55,6 +55,7 @@ import javax.tools.Diagnostic.Kind;
 enum TritiumAnnotationProcessorStrategy implements DelegateProcessorStrategy {
     INSTANCE;
 
+    private static final String NO_ARGS_NAME = "NO_ARGS";
     private static final String FILTER_NAME = "filter";
     private static final String HANDLER_NAME = "handler";
     private static final String CONTEXT_NAME = "_invocationContext";
@@ -111,20 +112,22 @@ enum TritiumAnnotationProcessorStrategy implements DelegateProcessorStrategy {
 
         ExecutableElement method = arguments.method().implementation();
 
-        CodeBlock parameters = method.getParameters().stream()
-                .map(param -> CodeBlock.of("$N", param.getSimpleName()))
-                .collect(CodeBlock.joining(","));
+        CodeBlock argumentArray = method.getParameters().isEmpty()
+                ? CodeBlock.of("$N", NO_ARGS_NAME)
+                : method.getParameters().stream()
+                        .map(param -> CodeBlock.of("$N", param.getSimpleName()))
+                        .collect(CodeBlock.joining(",", "new Object[]{", "}"));
 
         return Optional.of(CodeBlock.builder()
                 .addStatement(CodeBlock.builder()
                         .add("$T $N = this.$N.isEnabled()", InvocationContext.class, CONTEXT_NAME, HANDLER_NAME)
                         .add(
-                                "? $T.pre(this.$N, this.$N, this, $N, new Object[]{$L})",
+                                "? $T.pre(this.$N, this.$N, this, $N, $L)",
                                 Handlers.class,
                                 HANDLER_NAME,
                                 FILTER_NAME,
                                 Names.methodFieldName(method),
-                                parameters)
+                                argumentArray)
                         .add(": $T.disabled()", Handlers.class)
                         .build())
                 .build());
@@ -178,6 +181,13 @@ enum TritiumAnnotationProcessorStrategy implements DelegateProcessorStrategy {
                 .addModifiers(Modifier.PRIVATE, Modifier.FINAL)
                 .build());
 
+        if (instrumentedMethods.stream()
+                .anyMatch(method -> method.implementation().getParameters().isEmpty())) {
+            fields.add(FieldSpec.builder(Object[].class, NO_ARGS_NAME)
+                    .addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL)
+                    .initializer("new Object[0]")
+                    .build());
+        }
         instrumentedMethods.forEach(method -> {
             fields.add(FieldSpec.builder(Method.class, Names.methodFieldName(method.implementation()))
                     .addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL)

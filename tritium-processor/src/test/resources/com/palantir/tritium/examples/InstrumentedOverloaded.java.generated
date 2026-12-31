@@ -12,6 +12,8 @@ import javax.annotation.processing.Generated;
 
 @Generated("com.palantir.tritium.processor.TritiumAnnotationProcessor")
 public final class InstrumentedOverloaded implements Overloaded {
+    private static final Object[] NO_ARGS = new Object[0];
+
     private static final Method CONSUME_ffb85b9e;
 
     private static final Method CONSUME_df0ee456;
@@ -106,7 +108,7 @@ public final class InstrumentedOverloaded implements Overloaded {
     @Override
     public void consume() {
         InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, CONSUME_2cf3095c, new Object[] {})
+                ? Handlers.pre(this.handler, this.filter, this, CONSUME_2cf3095c, NO_ARGS)
                 : Handlers.disabled();
         try {
             this.delegate.consume();

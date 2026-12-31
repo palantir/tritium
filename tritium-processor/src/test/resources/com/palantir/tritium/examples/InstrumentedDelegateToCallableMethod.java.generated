@@ -13,6 +13,8 @@ import javax.annotation.processing.Generated;
 
 @Generated("com.palantir.tritium.processor.TritiumAnnotationProcessor")
 public final class InstrumentedDelegateToCallableMethod<T> implements DelegateToCallableMethod<T> {
+    private static final Object[] NO_ARGS = new Object[0];
+
     private static final Method CALL_ccb78c7b;
 
     static {
@@ -39,7 +41,7 @@ public final class InstrumentedDelegateToCallableMethod<T> implements DelegateTo
     @Override
     public T call() throws Exception {
         InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, CALL_ccb78c7b, new Object[] {})
+                ? Handlers.pre(this.handler, this.filter, this, CALL_ccb78c7b, NO_ARGS)
                 : Handlers.disabled();
         try {
             T _result = this.delegate.call();

@@ -45,14 +45,18 @@ final class DefaultInvocationContextTest {
     void nullAndEmptyArgumentsHaveNoElements() throws Exception {
         Method method = Object.class.getMethod("toString");
         assertThat(DefaultInvocationContext.of(this, method, null).getArgs()).isEmpty();
-        assertThat(DefaultInvocationContext.of(this, method, new Object[0]).getArgs()).isEmpty();
+        assertThat(DefaultInvocationContext.of(this, method, new Object[0]).getArgs())
+                .isEmpty();
     }
 
     @Test
     void typedEmptyArrayIsClonedWithItsRuntimeType() throws Exception {
         String[] args = new String[0];
         InvocationContext context = DefaultInvocationContext.of(this, Object.class.getMethod("toString"), args);
-        assertThat(context.getArgs()).isNotSameAs(args).isExactlyInstanceOf(String[].class).isEmpty();
+        assertThat(context.getArgs())
+                .isNotSameAs(args)
+                .isExactlyInstanceOf(String[].class)
+                .isEmpty();
     }
 
     @Test
