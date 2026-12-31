@@ -100,6 +100,21 @@ public class ExponentialReservoirBenchmark {
     }
 
     @Benchmark
+    @Group("sizeReads")
+    @GroupThreads(7)
+    public final void updateWhileReadingSize(Observations observations) {
+        reservoir.update(observations.next());
+    }
+
+    // Continuously poll the delegate size to measure contention with writers.
+    @Benchmark
+    @Group("sizeReads")
+    @GroupThreads(1)
+    public final int sizeWhileUpdating() {
+        return reservoir.size();
+    }
+
+    @Benchmark
     @Group("reporting")
     @GroupThreads(7)
     public final void updateWhileReporting(Observations observations) {
