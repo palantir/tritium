@@ -22,7 +22,6 @@ import com.palantir.logsafe.logger.SafeLogger;
 import com.palantir.logsafe.logger.SafeLoggerFactory;
 import com.palantir.tritium.api.event.InstrumentationFilter;
 import java.lang.reflect.Method;
-import java.util.Objects;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
@@ -59,7 +58,7 @@ public final class Handlers {
                     ? handler.preInvocation(instance, method, args)
                     : DisabledHandlerSentinel.INSTANCE;
         } catch (Throwable t) {
-            logPreInvocationFailure(handler, instance, method, t);
+            logPreInvocationFailure(handler, method, t);
             return null;
         }
     }
@@ -86,23 +85,18 @@ public final class Handlers {
                     ? handler.preInvocation(instance, method, args)
                     : DisabledHandlerSentinel.INSTANCE;
         } catch (Throwable t) {
-            logPreInvocationFailure(handler, instance, method, t);
+            logPreInvocationFailure(handler, method, t);
             return null;
         }
     }
 
-    private static void logPreInvocationFailure(
-            InvocationEventHandler<? extends InvocationContext> handler,
-            Object instance,
-            Method method,
-            Throwable throwable) {
+    private static void logPreInvocationFailure(InvocationEventHandler<?> handler, Method method, Throwable throwable) {
         if (log.isWarnEnabled()) {
             log.warn(
                     "Exception handling preInvocation: invocation threw",
-                    UnsafeArg.of("handler", handler),
+                    SafeArg.of("handler", handler.getClass().getName()),
                     SafeArg.of("class", method.getDeclaringClass().getCanonicalName()),
                     SafeArg.of("method", method.getName()),
-                    UnsafeArg.of("instance", Objects.toString(instance)),
                     throwable);
         }
     }
