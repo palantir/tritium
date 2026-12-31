@@ -38,9 +38,14 @@ public final class InstrumentedDelegateToCallable<T> implements DelegateToCallab
 
     @Override
     public T call() throws Exception {
-        InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, CALL_ccb78c7b, new Object[] {})
-                : Handlers.disabled();
+        InvocationContext _invocationContext;
+        try {
+            _invocationContext = this.handler.isEnabled()
+                    ? Handlers.pre(this.handler, this.filter, this, CALL_ccb78c7b, new Object[] {})
+                    : Handlers.disabled();
+        } catch (Throwable _throwable) {
+            _invocationContext = null;
+        }
         try {
             T _result = this.delegate.call();
             Handlers.onSuccess(this.handler, _invocationContext, _result);

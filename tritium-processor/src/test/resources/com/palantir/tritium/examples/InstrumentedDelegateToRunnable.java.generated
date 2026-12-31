@@ -37,9 +37,14 @@ public final class InstrumentedDelegateToRunnable implements DelegateToRunnable 
 
     @Override
     public void run() {
-        InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, RUN_ae321a87, new Object[] {})
-                : Handlers.disabled();
+        InvocationContext _invocationContext;
+        try {
+            _invocationContext = this.handler.isEnabled()
+                    ? Handlers.pre(this.handler, this.filter, this, RUN_ae321a87, new Object[] {})
+                    : Handlers.disabled();
+        } catch (Throwable _throwable) {
+            _invocationContext = null;
+        }
         try {
             this.delegate.run();
             Handlers.onSuccess(this.handler, _invocationContext);

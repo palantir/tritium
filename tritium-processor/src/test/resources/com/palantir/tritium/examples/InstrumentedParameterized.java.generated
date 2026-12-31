@@ -53,9 +53,14 @@ public final class InstrumentedParameterized<T> implements Parameterized<T> {
 
     @Override
     public T produceParameter() {
-        InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, PRODUCE_PARAMETER_2ab71087, new Object[] {})
-                : Handlers.disabled();
+        InvocationContext _invocationContext;
+        try {
+            _invocationContext = this.handler.isEnabled()
+                    ? Handlers.pre(this.handler, this.filter, this, PRODUCE_PARAMETER_2ab71087, new Object[] {})
+                    : Handlers.disabled();
+        } catch (Throwable _throwable) {
+            _invocationContext = null;
+        }
         try {
             T _result = this.delegate.produceParameter();
             Handlers.onSuccess(this.handler, _invocationContext, _result);
@@ -68,9 +73,14 @@ public final class InstrumentedParameterized<T> implements Parameterized<T> {
 
     @Override
     public void consumeParameter(T value) {
-        InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, CONSUME_PARAMETER_c93c1b74, new Object[] {value})
-                : Handlers.disabled();
+        InvocationContext _invocationContext;
+        try {
+            _invocationContext = this.handler.isEnabled()
+                    ? Handlers.pre(this.handler, this.filter, this, CONSUME_PARAMETER_c93c1b74, new Object[] {value})
+                    : Handlers.disabled();
+        } catch (Throwable _throwable) {
+            _invocationContext = null;
+        }
         try {
             this.delegate.consumeParameter(value);
             Handlers.onSuccess(this.handler, _invocationContext);
@@ -82,10 +92,15 @@ public final class InstrumentedParameterized<T> implements Parameterized<T> {
 
     @Override
     public void consumeListOfParameter(List<T> value) {
-        InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(
-                        this.handler, this.filter, this, CONSUME_LIST_OF_PARAMETER_0236f37a, new Object[] {value})
-                : Handlers.disabled();
+        InvocationContext _invocationContext;
+        try {
+            _invocationContext = this.handler.isEnabled()
+                    ? Handlers.pre(
+                            this.handler, this.filter, this, CONSUME_LIST_OF_PARAMETER_0236f37a, new Object[] {value})
+                    : Handlers.disabled();
+        } catch (Throwable _throwable) {
+            _invocationContext = null;
+        }
         try {
             this.delegate.consumeListOfParameter(value);
             Handlers.onSuccess(this.handler, _invocationContext);
@@ -97,9 +112,15 @@ public final class InstrumentedParameterized<T> implements Parameterized<T> {
 
     @Override
     public <U extends T> T methodParameter(T first, U second) {
-        InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, METHOD_PARAMETER_307142f3, new Object[] {first, second})
-                : Handlers.disabled();
+        InvocationContext _invocationContext;
+        try {
+            _invocationContext = this.handler.isEnabled()
+                    ? Handlers.pre(
+                            this.handler, this.filter, this, METHOD_PARAMETER_307142f3, new Object[] {first, second})
+                    : Handlers.disabled();
+        } catch (Throwable _throwable) {
+            _invocationContext = null;
+        }
         try {
             T _result = this.delegate.methodParameter(first, second);
             Handlers.onSuccess(this.handler, _invocationContext, _result);
@@ -112,10 +133,15 @@ public final class InstrumentedParameterized<T> implements Parameterized<T> {
 
     @Override
     public <U extends CharSequence> void consumeBoundedParameter(U value) {
-        InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(
-                        this.handler, this.filter, this, CONSUME_BOUNDED_PARAMETER_9d507432, new Object[] {value})
-                : Handlers.disabled();
+        InvocationContext _invocationContext;
+        try {
+            _invocationContext = this.handler.isEnabled()
+                    ? Handlers.pre(
+                            this.handler, this.filter, this, CONSUME_BOUNDED_PARAMETER_9d507432, new Object[] {value})
+                    : Handlers.disabled();
+        } catch (Throwable _throwable) {
+            _invocationContext = null;
+        }
         try {
             this.delegate.consumeBoundedParameter(value);
             Handlers.onSuccess(this.handler, _invocationContext);

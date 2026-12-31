@@ -50,11 +50,16 @@ public final class InstrumentedOverlappingNames implements OverlappingNames {
             int filter,
             int handler,
             int delegate) {
-        InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, FOO_ffffa0f6, new Object[] {
-                    returnValue, result, context, invocationContext, throwable, thrown, filter, handler, delegate
-                })
-                : Handlers.disabled();
+        InvocationContext _invocationContext;
+        try {
+            _invocationContext = this.handler.isEnabled()
+                    ? Handlers.pre(this.handler, this.filter, this, FOO_ffffa0f6, new Object[] {
+                        returnValue, result, context, invocationContext, throwable, thrown, filter, handler, delegate
+                    })
+                    : Handlers.disabled();
+        } catch (Throwable _throwable) {
+            _invocationContext = null;
+        }
         try {
             int _result = this.delegate.foo(
                     returnValue, result, context, invocationContext, throwable, thrown, filter, handler, delegate);

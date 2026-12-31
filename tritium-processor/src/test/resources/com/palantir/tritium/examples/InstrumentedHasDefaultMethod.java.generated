@@ -42,9 +42,14 @@ public final class InstrumentedHasDefaultMethod implements HasDefaultMethod {
 
     @Override
     public void foo() {
-        InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, FOO_ed3d1cab, new Object[] {})
-                : Handlers.disabled();
+        InvocationContext _invocationContext;
+        try {
+            _invocationContext = this.handler.isEnabled()
+                    ? Handlers.pre(this.handler, this.filter, this, FOO_ed3d1cab, new Object[] {})
+                    : Handlers.disabled();
+        } catch (Throwable _throwable) {
+            _invocationContext = null;
+        }
         try {
             this.delegate.foo();
             Handlers.onSuccess(this.handler, _invocationContext);
@@ -56,9 +61,14 @@ public final class InstrumentedHasDefaultMethod implements HasDefaultMethod {
 
     @Override
     public String bar() {
-        InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, BAR_6307dee1, new Object[] {})
-                : Handlers.disabled();
+        InvocationContext _invocationContext;
+        try {
+            _invocationContext = this.handler.isEnabled()
+                    ? Handlers.pre(this.handler, this.filter, this, BAR_6307dee1, new Object[] {})
+                    : Handlers.disabled();
+        } catch (Throwable _throwable) {
+            _invocationContext = null;
+        }
         try {
             String _result = this.delegate.bar();
             Handlers.onSuccess(this.handler, _invocationContext, _result);

@@ -40,9 +40,14 @@ public final class InstrumentedSimple implements Simple {
 
     @Override
     public void foo() {
-        InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, FOO_ed3d1cab, new Object[] {})
-                : Handlers.disabled();
+        InvocationContext _invocationContext;
+        try {
+            _invocationContext = this.handler.isEnabled()
+                    ? Handlers.pre(this.handler, this.filter, this, FOO_ed3d1cab, new Object[] {})
+                    : Handlers.disabled();
+        } catch (Throwable _throwable) {
+            _invocationContext = null;
+        }
         try {
             this.delegate.foo();
             Handlers.onSuccess(this.handler, _invocationContext);
@@ -54,9 +59,14 @@ public final class InstrumentedSimple implements Simple {
 
     @Override
     public short bar(double baz) {
-        InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, BAR_7b4c1941, new Object[] {baz})
-                : Handlers.disabled();
+        InvocationContext _invocationContext;
+        try {
+            _invocationContext = this.handler.isEnabled()
+                    ? Handlers.pre(this.handler, this.filter, this, BAR_7b4c1941, new Object[] {baz})
+                    : Handlers.disabled();
+        } catch (Throwable _throwable) {
+            _invocationContext = null;
+        }
         try {
             short _result = this.delegate.bar(baz);
             Handlers.onSuccess(this.handler, _invocationContext, _result);
