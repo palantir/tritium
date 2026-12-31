@@ -50,10 +50,7 @@ public final class ExponentialReservoir implements Reservoir {
     private final int scale;
     private final long[] bucketUpperBounds;
     private final Reservoir summaries;
-    private final Map<Integer, Bucket> positiveBuckets = new HashMap<>();
-    private final Map<Integer, Bucket> negativeBuckets = new HashMap<>();
-    private long zeroCount;
-    private double sum;
+    private final Distribution distribution = new Distribution();
 
     /** Creates a reservoir at scale 3, with eight buckets per doubling of magnitude. */
     public ExponentialReservoir() {
@@ -76,26 +73,41 @@ public final class ExponentialReservoir implements Reservoir {
     }
 
     @Override
-    public synchronized int size() {
+    public int size() {
         return summaries.size();
     }
 
     @Override
-    public synchronized void update(long value) {
-        if (value == 0) {
-            zeroCount++;
-        } else {
-            Map<Integer, Bucket> buckets = value > 0 ? positiveBuckets : negativeBuckets;
-            buckets.computeIfAbsent(bucketPosition(value), _index -> new Bucket()).count++;
-        }
-        sum += value;
-        summaries.update(value);
+    public void update(long value) {
+        int position = value == 0 ? 0 : bucketPosition(value);
+        distribution.update(value, position, summaries);
     }
 
     @Override
     public Snapshot getSnapshot() {
-        Snapshot summarySnapshot = summaries.getSnapshot();
-        synchronized (this) {
+        return distribution.snapshot(summaries.getSnapshot(), scale);
+    }
+
+    // Keep the lock and mutable counts separate from the fields used by concurrent size reads.
+    private static final class Distribution {
+        private final Map<Integer, Bucket> positiveBuckets = new HashMap<>();
+        private final Map<Integer, Bucket> negativeBuckets = new HashMap<>();
+        private long zeroCount;
+        private double sum;
+
+        synchronized void update(long value, int position, Reservoir summaries) {
+            if (value == 0) {
+                zeroCount++;
+            } else {
+                Map<Integer, Bucket> buckets = value > 0 ? positiveBuckets : negativeBuckets;
+                buckets.computeIfAbsent(position, _index -> new Bucket()).count++;
+            }
+            sum += value;
+            // Preserve the order of observations in the summary and the cumulative counts.
+            summaries.update(value);
+        }
+
+        synchronized Snapshot snapshot(Snapshot summarySnapshot, int scale) {
             return new ExponentialSnapshot(
                     summarySnapshot, sum, scale, zeroCount, capture(positiveBuckets), capture(negativeBuckets));
         }
