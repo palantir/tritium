@@ -46,6 +46,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.Mockito;
@@ -214,6 +215,57 @@ final class TaggedMetricRegistryTest {
     @MethodSource(TestTaggedMetricRegistries.REGISTRIES)
     void testSuppliedTimer(TaggedMetricRegistry registry) {
         testSuppliedCall(registry::timer, new Timer(), new Timer());
+    }
+
+    @Test
+    void defaultSuppliersCreateFreshReservoirsOnlyOnRegistration() {
+        AtomicInteger created = new AtomicInteger();
+        TaggedMetricRegistry registry = new AbstractTaggedMetricRegistry(() -> {
+            created.incrementAndGet();
+            return new ExponentiallyDecayingReservoir();
+        }) {};
+        MetricName[] names = collidingNames();
+        Timer timer = registry.timer(names[0]);
+        Histogram histogram = registry.histogram(names[1]);
+        timer.update(1, TimeUnit.NANOSECONDS);
+        histogram.update(2);
+        assertThat(registry.timer(names[0]).getSnapshot().getValues()).containsExactly(1L);
+        assertThat(registry.histogram(names[1]).getSnapshot().getValues()).containsExactly(2L);
+        assertThat(created).hasValue(2);
+
+        registry.remove(names[0]);
+        registry.remove(names[1]);
+        assertThat(registry.timer(names[0]).getSnapshot().size()).isZero();
+        assertThat(registry.histogram(names[1]).getSnapshot().size()).isZero();
+        assertThat(created).hasValue(4);
+    }
+
+    @Test
+    void supplierOverridesAreCalledOnEveryDefaultLookup() {
+        AtomicInteger timerCalls = new AtomicInteger();
+        AtomicInteger histogramCalls = new AtomicInteger();
+        Timer timer = new Timer();
+        Histogram histogram = new Histogram(new ExponentiallyDecayingReservoir());
+        TaggedMetricRegistry registry = new AbstractTaggedMetricRegistry(ExponentiallyDecayingReservoir::new) {
+            @Override
+            protected Supplier<Timer> timerSupplier() {
+                timerCalls.incrementAndGet();
+                return () -> timer;
+            }
+
+            @Override
+            protected Supplier<Histogram> histogramSupplier() {
+                histogramCalls.incrementAndGet();
+                return () -> histogram;
+            }
+        };
+
+        for (int i = 0; i < 2; i++) {
+            assertThat(registry.timer(METRIC_1)).isSameAs(timer);
+            assertThat(registry.histogram(METRIC_2)).isSameAs(histogram);
+        }
+        assertThat(timerCalls).hasValue(2);
+        assertThat(histogramCalls).hasValue(2);
     }
 
     @ParameterizedTest
