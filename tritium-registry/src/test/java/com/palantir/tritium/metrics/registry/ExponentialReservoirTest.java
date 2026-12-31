@@ -17,10 +17,13 @@
 package com.palantir.tritium.metrics.registry;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.codahale.metrics.UniformReservoir;
+import com.google.common.util.concurrent.Uninterruptibles;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -28,6 +31,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -54,16 +58,65 @@ final class ExponentialReservoirTest {
     }
 
     @Test
+    void failingSummaryDoesNotRollBackTheCumulativeObservation() {
+        IllegalStateException failure = new IllegalStateException("summary failed");
+        ExponentialReservoir reservoir = new ExponentialReservoir(3, new UniformReservoir() {
+            @Override
+            public void update(long _value) {
+                throw failure;
+            }
+        });
+
+        assertThatThrownBy(() -> reservoir.update(1)).isSameAs(failure);
+        ExponentialSnapshot snapshot = (ExponentialSnapshot) reservoir.getSnapshot();
+        assertThat(snapshot.sum()).isOne();
+        assertBuckets(snapshot.positive(), -1, 1L);
+        assertThat(snapshot.size()).isZero();
+    }
+
+    @Test
+    @Timeout(20)
+    void sizeCanReadTheDelegateDuringAnUpdate() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExponentialReservoir reservoir = new ExponentialReservoir(3, new UniformReservoir() {
+            @Override
+            public void update(long value) {
+                entered.countDown();
+                assertThat(Uninterruptibles.awaitUninterruptibly(release, Duration.ofSeconds(15)))
+                        .isTrue();
+                super.update(value);
+            }
+        });
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> update = executor.submit(() -> reservoir.update(1));
+            try {
+                assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(executor.submit(reservoir::size).get(5, TimeUnit.SECONDS))
+                        .isZero();
+            } finally {
+                release.countDown();
+            }
+            update.get(5, TimeUnit.SECONDS);
+            assertThat(reservoir.size()).isOne();
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
     @Timeout(15)
     void concurrentWritersDoNotLoseUpdates() throws Exception {
         ExponentialReservoir reservoir = new ExponentialReservoir(4);
-        ExecutorService executor = Executors.newFixedThreadPool(4);
+        ExecutorService executor = Executors.newFixedThreadPool(7);
         CountDownLatch start = new CountDownLatch(1);
         try {
             List<Future<?>> writers = new ArrayList<>();
-            for (int writer = 0; writer < 4; writer++) {
+            for (int writer = 0; writer < 7; writer++) {
                 writers.add(executor.submit(() -> {
-                    start.await();
+                    assertThat(start.await(5, TimeUnit.SECONDS)).isTrue();
                     for (int i = 0; i < 10_000; i++) {
                         reservoir.update(1);
                         reservoir.update(-1);
@@ -73,16 +126,22 @@ final class ExponentialReservoirTest {
                 }));
             }
             start.countDown();
+            for (int i = 0; i < 100; i++) {
+                ExponentialSnapshot snapshot = (ExponentialSnapshot) reservoir.getSnapshot();
+                long positive = snapshot.positive().map(b -> b.count(0)).orElse(0L);
+                long negative = snapshot.negative().map(b -> b.count(0)).orElse(0L);
+                assertThat(snapshot.sum()).isEqualTo((double) (positive - negative));
+            }
             for (Future<?> writer : writers) {
-                writer.get();
+                writer.get(10, TimeUnit.SECONDS);
             }
         } finally {
             executor.shutdownNow();
         }
         ExponentialSnapshot snapshot = (ExponentialSnapshot) reservoir.getSnapshot();
-        assertBuckets(snapshot.positive(), -1, 40_000L);
-        assertBuckets(snapshot.negative(), -1, 40_000L);
-        assertThat(snapshot.zeroCount()).isEqualTo(40_000);
+        assertBuckets(snapshot.positive(), -1, 70_000L);
+        assertBuckets(snapshot.negative(), -1, 70_000L);
+        assertThat(snapshot.zeroCount()).isEqualTo(70_000);
         assertThat(snapshot.sum()).isZero();
     }
 
