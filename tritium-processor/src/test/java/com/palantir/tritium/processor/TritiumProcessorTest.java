@@ -45,6 +45,7 @@ import com.palantir.tritium.examples.Simple;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.lang.invoke.MethodHandles;
 import java.net.MalformedURLException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -162,6 +163,19 @@ public final class TritiumProcessorTest {
         assertThat(compilation.generatedFile(StandardLocation.SOURCE_OUTPUT, generatedClassFileRelativePath))
                 .hasValueSatisfying(
                         javaFileObject -> assertContentsMatch(javaFileObject, generatedClassFileRelativePath));
+    }
+
+    static Class<?> compileAndLoad(Class<?> clazz) throws IOException, IllegalAccessException {
+        Compilation compilation = compileTestClass(TEST_CLASSES_BASE_DIR, clazz);
+        assertThat(compilation).succeededWithoutWarnings();
+        String classFile =
+                clazz.getPackageName().replace('.', '/') + "/Instrumented" + clazz.getSimpleName() + ".class";
+        try (InputStream stream = compilation
+                .generatedFile(StandardLocation.CLASS_OUTPUT, classFile)
+                .orElseThrow()
+                .openInputStream()) {
+            return MethodHandles.privateLookupIn(clazz, MethodHandles.lookup()).defineClass(stream.readAllBytes());
+        }
     }
 
     private static Compilation compileTestClass(Path basePath, Class<?> clazz) {
