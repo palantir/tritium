@@ -37,9 +37,14 @@ public final class InstrumentedBindsParameter implements BindsParameter {
 
     @Override
     public CharSequence get() {
-        InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, GET_e93818ce, new Object[] {})
-                : Handlers.disabled();
+        InvocationContext _invocationContext;
+        try {
+            _invocationContext = this.handler.isEnabled()
+                    ? Handlers.pre(this.handler, this.filter, this, GET_e93818ce, new Object[] {})
+                    : Handlers.disabled();
+        } catch (Throwable _throwable) {
+            _invocationContext = null;
+        }
         try {
             CharSequence _result = this.delegate.get();
             Handlers.onSuccess(this.handler, _invocationContext, _result);

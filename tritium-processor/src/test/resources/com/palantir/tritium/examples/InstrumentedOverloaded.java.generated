@@ -49,9 +49,14 @@ public final class InstrumentedOverloaded implements Overloaded {
 
     @Override
     public void consume(int value) {
-        InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, CONSUME_ffb85b9e, new Object[] {value})
-                : Handlers.disabled();
+        InvocationContext _invocationContext;
+        try {
+            _invocationContext = this.handler.isEnabled()
+                    ? Handlers.pre(this.handler, this.filter, this, CONSUME_ffb85b9e, new Object[] {value})
+                    : Handlers.disabled();
+        } catch (Throwable _throwable) {
+            _invocationContext = null;
+        }
         try {
             this.delegate.consume(value);
             Handlers.onSuccess(this.handler, _invocationContext);
@@ -63,9 +68,14 @@ public final class InstrumentedOverloaded implements Overloaded {
 
     @Override
     public void consume(String value) {
-        InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, CONSUME_df0ee456, new Object[] {value})
-                : Handlers.disabled();
+        InvocationContext _invocationContext;
+        try {
+            _invocationContext = this.handler.isEnabled()
+                    ? Handlers.pre(this.handler, this.filter, this, CONSUME_df0ee456, new Object[] {value})
+                    : Handlers.disabled();
+        } catch (Throwable _throwable) {
+            _invocationContext = null;
+        }
         try {
             this.delegate.consume(value);
             Handlers.onSuccess(this.handler, _invocationContext);
@@ -77,9 +87,14 @@ public final class InstrumentedOverloaded implements Overloaded {
 
     @Override
     public void consume(Object value) {
-        InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, CONSUME_a19d7e27, new Object[] {value})
-                : Handlers.disabled();
+        InvocationContext _invocationContext;
+        try {
+            _invocationContext = this.handler.isEnabled()
+                    ? Handlers.pre(this.handler, this.filter, this, CONSUME_a19d7e27, new Object[] {value})
+                    : Handlers.disabled();
+        } catch (Throwable _throwable) {
+            _invocationContext = null;
+        }
         try {
             this.delegate.consume(value);
             Handlers.onSuccess(this.handler, _invocationContext);
@@ -91,9 +106,14 @@ public final class InstrumentedOverloaded implements Overloaded {
 
     @Override
     public void consume(double[] value) {
-        InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, CONSUME_d75bd264, new Object[] {value})
-                : Handlers.disabled();
+        InvocationContext _invocationContext;
+        try {
+            _invocationContext = this.handler.isEnabled()
+                    ? Handlers.pre(this.handler, this.filter, this, CONSUME_d75bd264, new Object[] {value})
+                    : Handlers.disabled();
+        } catch (Throwable _throwable) {
+            _invocationContext = null;
+        }
         try {
             this.delegate.consume(value);
             Handlers.onSuccess(this.handler, _invocationContext);
@@ -105,9 +125,14 @@ public final class InstrumentedOverloaded implements Overloaded {
 
     @Override
     public void consume() {
-        InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, CONSUME_2cf3095c, new Object[] {})
-                : Handlers.disabled();
+        InvocationContext _invocationContext;
+        try {
+            _invocationContext = this.handler.isEnabled()
+                    ? Handlers.pre(this.handler, this.filter, this, CONSUME_2cf3095c, new Object[] {})
+                    : Handlers.disabled();
+        } catch (Throwable _throwable) {
+            _invocationContext = null;
+        }
         try {
             this.delegate.consume();
             Handlers.onSuccess(this.handler, _invocationContext);

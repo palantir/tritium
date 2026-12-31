@@ -37,9 +37,14 @@ public final class InstrumentedHasToString implements HasToString {
 
     @Override
     public void foo() {
-        InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, FOO_ed3d1cab, new Object[] {})
-                : Handlers.disabled();
+        InvocationContext _invocationContext;
+        try {
+            _invocationContext = this.handler.isEnabled()
+                    ? Handlers.pre(this.handler, this.filter, this, FOO_ed3d1cab, new Object[] {})
+                    : Handlers.disabled();
+        } catch (Throwable _throwable) {
+            _invocationContext = null;
+        }
         try {
             this.delegate.foo();
             Handlers.onSuccess(this.handler, _invocationContext);

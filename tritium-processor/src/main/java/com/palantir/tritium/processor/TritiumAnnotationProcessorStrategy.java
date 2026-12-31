@@ -116,8 +116,10 @@ enum TritiumAnnotationProcessorStrategy implements DelegateProcessorStrategy {
                 .collect(CodeBlock.joining(","));
 
         return Optional.of(CodeBlock.builder()
+                .addStatement("$T $N", InvocationContext.class, CONTEXT_NAME)
+                .beginControlFlow("try")
                 .addStatement(CodeBlock.builder()
-                        .add("$T $N = this.$N.isEnabled()", InvocationContext.class, CONTEXT_NAME, HANDLER_NAME)
+                        .add("$N = this.$N.isEnabled()", CONTEXT_NAME, HANDLER_NAME)
                         .add(
                                 "? $T.pre(this.$N, this.$N, this, $N, new Object[]{$L})",
                                 Handlers.class,
@@ -127,6 +129,10 @@ enum TritiumAnnotationProcessorStrategy implements DelegateProcessorStrategy {
                                 parameters)
                         .add(": $T.disabled()", Handlers.class)
                         .build())
+                .nextControlFlow("catch ($T _throwable)", Throwable.class)
+                // Match Handlers.preWithEnabledCheck without building arguments for disabled handlers.
+                .addStatement("$N = null", CONTEXT_NAME)
+                .endControlFlow()
                 .build());
     }
 
