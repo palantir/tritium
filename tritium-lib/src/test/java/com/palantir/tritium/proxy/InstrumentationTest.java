@@ -55,6 +55,7 @@ import com.palantir.tritium.metrics.registry.TaggedMetricRegistry;
 import com.palantir.tritium.test.LessSpecificReturn;
 import com.palantir.tritium.test.TestImplementation;
 import com.palantir.tritium.test.TestInterface;
+import com.palantir.tritium.test.event.ThrowingInvocationEventHandler;
 import com.palantir.tritium.tracing.TracingInvocationEventHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -630,6 +631,25 @@ public abstract class InstrumentationTest {
                 .build();
         assertThat(instrumentedService.run()).isEqualTo(2);
         assertThat(instrumentedService.specificity()).isEqualTo("more specific");
+    }
+
+    @Test
+    void preInvocationFailureDoesNotFormatDelegate() {
+        TestImplementation delegate = new TestImplementation() {
+            @Override
+            public String toString() {
+                throw new AssertionError("Instrumentation must not call the delegate's toString");
+            }
+        };
+        TestInterface wrapped = Instrumentation.builder(TestInterface.class, delegate)
+                .withHandler(new ThrowingInvocationEventHandler(true))
+                .build();
+
+        assertThat(wrapped.test()).isEqualTo("hello");
+        assertThat(delegate.invocationCount()).isOne();
+        assertThatThrownBy(wrapped::throwsCheckedException)
+                .isInstanceOf(TestImplementation.TestException.class)
+                .hasMessage("Testing checked Exception handling");
     }
 
     @Test
