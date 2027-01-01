@@ -36,6 +36,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -44,6 +45,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -365,6 +367,50 @@ final class TaggedMetricRegistryTest {
                                 .putSafeTags("tagB", Integer.toString(2))
                                 .build()));
         assertThat(counter.getCount()).isOne();
+    }
+
+    @ParameterizedTest
+    @MethodSource(TestTaggedMetricRegistries.REGISTRY_SUPPLIERS)
+    void testGetMetricsResolvesDuplicatesAtEachLevel(Supplier<TaggedMetricRegistry> registrySupplier) {
+        TaggedMetricRegistry parent = registrySupplier.get();
+        TaggedMetricRegistry child = registrySupplier.get();
+        parent.counter(METRIC_2);
+        parent.addMetrics("key", "val", child);
+        MetricName childName = MetricName.builder()
+                .safeName("name")
+                .putSafeTags("key", "inner")
+                .build();
+        Counter childCounter = child.counter(childName);
+        Map<MetricName, Metric> snapshot = parent.getMetrics();
+        assertThat(snapshot).hasSize(1).containsEntry(METRIC_2, childCounter);
+
+        TaggedMetricRegistry grandchild = registrySupplier.get();
+        Counter grandchildCounter = grandchild.counter(METRIC_1);
+        child.addMetrics("key", "inner", grandchild);
+        assertThat(parent.getMetrics()).hasSize(1).containsEntry(METRIC_2, grandchildCounter);
+        assertThat(snapshot).hasSize(1).containsEntry(METRIC_2, childCounter);
+        assertThatExceptionOfType(UnsupportedOperationException.class).isThrownBy(snapshot::clear);
+
+        child.removeMetrics("key", "inner");
+        assertThat(parent.getMetrics()).hasSize(1).containsEntry(METRIC_2, childCounter);
+    }
+
+    @ParameterizedTest
+    @MethodSource(TestTaggedMetricRegistries.REGISTRIES)
+    void testGetMetricsUsesCustomMetricSetMap(TaggedMetricRegistry registry) {
+        Counter counter = new Counter();
+        registry.addMetrics("key", "val", new TaggedMetricSet() {
+            @Override
+            public Map<MetricName, Metric> getMetrics() {
+                return Collections.singletonMap(METRIC_1, counter);
+            }
+
+            @Override
+            public void forEachMetric(BiConsumer<MetricName, Metric> _consumer) {
+                throw new AssertionError("getMetrics must use the custom metric set's map");
+            }
+        });
+        assertThat(registry.getMetrics()).hasSize(1).containsEntry(METRIC_2, counter);
     }
 
     @ParameterizedTest

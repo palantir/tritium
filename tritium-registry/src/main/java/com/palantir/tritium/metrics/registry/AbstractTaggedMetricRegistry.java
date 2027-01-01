@@ -182,9 +182,16 @@ public abstract class AbstractTaggedMetricRegistry implements TaggedMetricRegist
     public final Map<MetricName, Metric> getMetrics() {
         ImmutableMap.Builder<MetricName, Metric> result = ImmutableMap.builder();
         result.putAll(registry);
-        taggedRegistries.forEach((tag, metrics) -> metrics.getMetrics()
-                .forEach((metricName, metric) ->
-                        result.put(RealMetricName.create(metricName, tag.getKey(), tag.getValue()), metric)));
+        taggedRegistries.forEach((tag, metrics) -> {
+            BiConsumer<MetricName, Metric> addTaggedMetric = (metricName, metric) ->
+                    result.put(RealMetricName.create(metricName, tag.getKey(), tag.getValue()), metric);
+            // Leaves need no copy. Nested registries must resolve duplicates before we add the tag.
+            if (metrics instanceof AbstractTaggedMetricRegistry child && child.taggedRegistries.isEmpty()) {
+                child.registry.forEach(addTaggedMetric);
+            } else {
+                metrics.getMetrics().forEach(addTaggedMetric);
+            }
+        });
 
         return result.buildKeepingLast();
     }
