@@ -16,6 +16,7 @@
 
 package com.palantir.tritium.microbenchmarks;
 
+import com.codahale.metrics.Histogram;
 import com.codahale.metrics.Timer;
 import com.palantir.tritium.metrics.registry.DefaultTaggedMetricRegistry;
 import com.palantir.tritium.metrics.registry.MetricName;
@@ -60,14 +61,18 @@ public class TaggedMetricRegistryLookupBenchmark {
         @Param({"64", "4096"})
         private int lookupKeys;
 
-        private TaggedMetricRegistry registry;
+        private TaggedMetricRegistry timerRegistry;
+        private TaggedMetricRegistry histogramRegistry;
         private MetricName[] names;
 
         @Setup
         public void before() {
-            registry = new DefaultTaggedMetricRegistry();
+            timerRegistry = new DefaultTaggedMetricRegistry();
+            histogramRegistry = new DefaultTaggedMetricRegistry();
             for (int i = 0; i < REGISTRY_SIZE; i++) {
-                registry.timer(name(i));
+                MetricName name = name(i);
+                timerRegistry.timer(name);
+                histogramRegistry.histogram(name);
             }
             Random random = new Random(42);
             names = new MetricName[lookupKeys];
@@ -126,7 +131,29 @@ public class TaggedMetricRegistryLookupBenchmark {
     }
 
     private static Timer lookup(RegistryState registryState, ThreadState threadState) {
-        return registryState.registry.timer(registryState.names[threadState.next()]);
+        return registryState.timerRegistry.timer(registryState.names[threadState.next()]);
+    }
+
+    @Benchmark
+    @Threads(1)
+    public Histogram lookupHistogram_1thread(RegistryState registryState, ThreadState threadState) {
+        return lookupHistogram(registryState, threadState);
+    }
+
+    @Benchmark
+    @Threads(8)
+    public Histogram lookupHistogram_8threads(RegistryState registryState, ThreadState threadState) {
+        return lookupHistogram(registryState, threadState);
+    }
+
+    @Benchmark
+    @Threads(32)
+    public Histogram lookupHistogram_32threads(RegistryState registryState, ThreadState threadState) {
+        return lookupHistogram(registryState, threadState);
+    }
+
+    private static Histogram lookupHistogram(RegistryState registryState, ThreadState threadState) {
+        return registryState.histogramRegistry.histogram(registryState.names[threadState.next()]);
     }
 
     public static void main(String[] _args) throws Exception {
