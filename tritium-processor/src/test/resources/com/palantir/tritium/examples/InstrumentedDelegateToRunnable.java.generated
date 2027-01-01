@@ -12,6 +12,8 @@ import javax.annotation.processing.Generated;
 
 @Generated("com.palantir.tritium.processor.TritiumAnnotationProcessor")
 public final class InstrumentedDelegateToRunnable implements DelegateToRunnable {
+    private static final Object[] NO_ARGS = new Object[0];
+
     private static final Method RUN_ae321a87;
 
     static {
@@ -38,7 +40,7 @@ public final class InstrumentedDelegateToRunnable implements DelegateToRunnable 
     @Override
     public void run() {
         InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, RUN_ae321a87, new Object[] {})
+                ? Handlers.pre(this.handler, this.filter, this, RUN_ae321a87, NO_ARGS)
                 : Handlers.disabled();
         try {
             this.delegate.run();

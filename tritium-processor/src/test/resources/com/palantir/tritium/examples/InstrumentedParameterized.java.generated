@@ -13,6 +13,8 @@ import javax.annotation.processing.Generated;
 
 @Generated("com.palantir.tritium.processor.TritiumAnnotationProcessor")
 public final class InstrumentedParameterized<T> implements Parameterized<T> {
+    private static final Object[] NO_ARGS = new Object[0];
+
     private static final Method PRODUCE_PARAMETER_2ab71087;
 
     private static final Method CONSUME_PARAMETER_c93c1b74;
@@ -54,7 +56,7 @@ public final class InstrumentedParameterized<T> implements Parameterized<T> {
     @Override
     public T produceParameter() {
         InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, PRODUCE_PARAMETER_2ab71087, new Object[] {})
+                ? Handlers.pre(this.handler, this.filter, this, PRODUCE_PARAMETER_2ab71087, NO_ARGS)
                 : Handlers.disabled();
         try {
             T _result = this.delegate.produceParameter();

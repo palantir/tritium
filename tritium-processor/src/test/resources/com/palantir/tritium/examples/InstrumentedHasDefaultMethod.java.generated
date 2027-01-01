@@ -12,6 +12,8 @@ import javax.annotation.processing.Generated;
 
 @Generated("com.palantir.tritium.processor.TritiumAnnotationProcessor")
 public final class InstrumentedHasDefaultMethod implements HasDefaultMethod {
+    private static final Object[] NO_ARGS = new Object[0];
+
     private static final Method FOO_ed3d1cab;
 
     private static final Method BAR_6307dee1;
@@ -43,7 +45,7 @@ public final class InstrumentedHasDefaultMethod implements HasDefaultMethod {
     @Override
     public void foo() {
         InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, FOO_ed3d1cab, new Object[] {})
+                ? Handlers.pre(this.handler, this.filter, this, FOO_ed3d1cab, NO_ARGS)
                 : Handlers.disabled();
         try {
             this.delegate.foo();
@@ -57,7 +59,7 @@ public final class InstrumentedHasDefaultMethod implements HasDefaultMethod {
     @Override
     public String bar() {
         InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, BAR_6307dee1, new Object[] {})
+                ? Handlers.pre(this.handler, this.filter, this, BAR_6307dee1, NO_ARGS)
                 : Handlers.disabled();
         try {
             String _result = this.delegate.bar();

@@ -12,6 +12,8 @@ import javax.annotation.processing.Generated;
 
 @Generated("com.palantir.tritium.processor.TritiumAnnotationProcessor")
 public final class InstrumentedAnnotatedMethod implements AnnotatedMethod {
+    private static final Object[] NO_ARGS = new Object[0];
+
     private static final Method FOO_ed3d1cab;
 
     static {
@@ -38,7 +40,7 @@ public final class InstrumentedAnnotatedMethod implements AnnotatedMethod {
     @Override
     public String foo() {
         InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, FOO_ed3d1cab, new Object[] {})
+                ? Handlers.pre(this.handler, this.filter, this, FOO_ed3d1cab, NO_ARGS)
                 : Handlers.disabled();
         try {
             String _result = this.delegate.foo();

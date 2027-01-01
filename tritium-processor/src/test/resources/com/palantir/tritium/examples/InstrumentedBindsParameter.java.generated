@@ -12,6 +12,8 @@ import javax.annotation.processing.Generated;
 
 @Generated("com.palantir.tritium.processor.TritiumAnnotationProcessor")
 public final class InstrumentedBindsParameter implements BindsParameter {
+    private static final Object[] NO_ARGS = new Object[0];
+
     private static final Method GET_e93818ce;
 
     static {
@@ -38,7 +40,7 @@ public final class InstrumentedBindsParameter implements BindsParameter {
     @Override
     public CharSequence get() {
         InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, GET_e93818ce, new Object[] {})
+                ? Handlers.pre(this.handler, this.filter, this, GET_e93818ce, NO_ARGS)
                 : Handlers.disabled();
         try {
             CharSequence _result = this.delegate.get();

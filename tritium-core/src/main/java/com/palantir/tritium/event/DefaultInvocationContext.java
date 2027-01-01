@@ -47,7 +47,11 @@ public class DefaultInvocationContext implements InvocationContext {
     }
 
     private static @Nullable Object @NonNull [] toNonNullClone(@Nullable Object @Nullable [] args) {
-        return args == null ? NO_ARGS : args.clone();
+        // Preserve the runtime type of covariant arrays, including empty ones.
+        if (args == null || (args.length == 0 && args.getClass() == Object[].class)) {
+            return NO_ARGS;
+        }
+        return args.clone();
     }
 
     /**

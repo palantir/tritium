@@ -13,6 +13,8 @@ import javax.annotation.processing.Generated;
 @Generated("com.palantir.tritium.processor.TritiumAnnotationProcessor")
 @Deprecated
 public final class InstrumentedDeprecatedInterface implements DeprecatedInterface {
+    private static final Object[] NO_ARGS = new Object[0];
+
     private static final Method FOO_ed3d1cab;
 
     static {
@@ -41,7 +43,7 @@ public final class InstrumentedDeprecatedInterface implements DeprecatedInterfac
     @Override
     public void foo() {
         InvocationContext _invocationContext = this.handler.isEnabled()
-                ? Handlers.pre(this.handler, this.filter, this, FOO_ed3d1cab, new Object[] {})
+                ? Handlers.pre(this.handler, this.filter, this, FOO_ed3d1cab, NO_ARGS)
                 : Handlers.disabled();
         try {
             this.delegate.foo();
