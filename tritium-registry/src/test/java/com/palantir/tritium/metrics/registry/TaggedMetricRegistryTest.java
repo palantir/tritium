@@ -38,6 +38,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.SortedMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -164,6 +165,42 @@ final class TaggedMetricRegistryTest {
         assertThat(registry.getMetrics().get(METRIC_2))
                 .isSameAs(registry.gauge(METRIC_2).orElseThrow())
                 .isSameAs(gauge4);
+    }
+
+    @ParameterizedTest
+    @MethodSource(TestTaggedMetricRegistries.REGISTRIES)
+    void rejectedGaugeIsNeverVisible(TaggedMetricRegistry registry) {
+        Counter counter = new Counter();
+        MetricName name = new MetricName() {
+            @Override
+            public String safeName() {
+                return "counter";
+            }
+
+            @Override
+            public SortedMap<String, String> safeTags() {
+                return Collections.emptySortedMap();
+            }
+
+            @Override
+            public boolean equals(Object other) {
+                return this == other;
+            }
+
+            @Override
+            public int hashCode() {
+                // Observe the registry between map operations, including any attempt to roll back a bad write.
+                registry.forEachMetric((_name, metric) -> assertThat(metric).isSameAs(counter));
+                return System.identityHashCode(this);
+            }
+        };
+        registry.counter(name, () -> counter);
+
+        assertThatExceptionOfType(IllegalArgumentException.class)
+                .isThrownBy(() -> registry.registerWithReplacement(name, intGauge(1)))
+                .withMessageContaining("metricName=counter")
+                .withMessageContaining("existingMetricType=Counter");
+        assertThat(registry.counter(name)).isSameAs(counter);
     }
 
     private static Gauge<Integer> intGauge(int value) {
